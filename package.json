@@ -1,9 +1,11 @@
 {
   "name": "codedesk", "private": true, "version": "0.1.0", "type": "module",
-  "workspaces": ["apps/desktop"],
+  "workspaces": ["apps/desktop", "apps/landing"],
   "scripts": {
     "dev": "npm run dev -w @codedesk/desktop",
+    "landing": "npm run dev -w @codedesk/landing",
     "build": "npm run build -w @codedesk/desktop",
+    "build:landing": "npm run build -w @codedesk/landing",
     "desktop": "cargo build -p codedesk-viewer && npm run tauri -w @codedesk/desktop -- dev",
     "viewer": "cargo run -p codedesk-viewer --",
     "viewer:build": "cargo build -p codedesk-viewer",

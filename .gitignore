@@ -10,3 +10,4 @@ test-results/
 playwright-report/
 dist-release/
 apps/desktop/src-tauri/binaries/
+apps/landing/mockups-source/
