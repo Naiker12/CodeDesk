@@ -1,0 +1,6 @@
+// Copyright (c) 2026 Naiker Codes
+// SPDX-License-Identifier: AGPL-3.0-only
+
+pub mod desktop;
+pub mod policy;
+pub mod protocol;

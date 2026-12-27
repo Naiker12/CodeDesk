@@ -16,7 +16,7 @@ jobs:
       - run: npm run build
       - run: npm test
       - run: npm run test:rust
-      - run: cargo test -p codedesk-desktop
+      - run: cargo test -p codedesk-desktop -p codedesk-agent
       - run: cargo check -p codedesk-infra-audio --no-default-features
       - run: cargo check -p codedesk-infra-audio --no-default-features --features opus
       - run: cargo fmt --all --check

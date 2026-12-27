@@ -646,6 +646,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "codedesk-agent"
+version = "0.1.0"
+dependencies = [
+ "codedesk-domain",
+ "windows 0.62.2",
+]
+
+[[package]]
 name = "codedesk-application"
 version = "0.1.0"
 dependencies = [

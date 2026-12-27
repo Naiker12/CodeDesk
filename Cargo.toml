@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/domain", "crates/application", "crates/protocol", "crates/infra-audio", "crates/infra-capture", "crates/infra-codec", "crates/infra-crypto", "crates/infra-files", "crates/infra-input", "crates/infra-net", "crates/infra-storage", "apps/rendezvous", "apps/desktop/src-tauri", "apps/viewer"]
+members = ["crates/domain", "crates/application", "crates/protocol", "crates/infra-audio", "crates/infra-capture", "crates/infra-codec", "crates/infra-crypto", "crates/infra-files", "crates/infra-input", "crates/infra-net", "crates/infra-storage", "apps/agent", "apps/rendezvous", "apps/desktop/src-tauri", "apps/viewer"]
 default-members = ["crates/domain", "crates/application", "crates/protocol"]
 
 [workspace.package]

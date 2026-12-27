@@ -6,7 +6,8 @@
 | --- | --- |
 | Versión | `0.1.0` (`Cargo.toml`, `package.json`, `apps/desktop/package.json`, `tauri.conf.json`) |
 | Windows `x86_64` | **Listo** — instalador NSIS (`.exe`), MSI (`.msi`), versión portable (`.zip`) y `codedesk-rendezvous.exe` |
-| Linux / macOS | Pendiente (requiere adaptadores nativos de captura/entrada y firma Apple) |
+| Linux `x86_64` | **Solo servidor rendezvous** (`codedesk-rendezvous-*.tar.gz` y Docker). La app de escritorio requiere adaptadores nativos de captura/input/keystore. |
+| macOS `arm64` | **Solo servidor rendezvous** (`codedesk-rendezvous-*.tar.gz`). La app de escritorio requiere ScreenCaptureKit/CGEvent/Keychain y firma Apple. |
 | Android / iOS | Pendiente (siguiente fase) |
 
 > **Nota sobre firma de código:** los ejecutables de esta v0.1.0 no están firmados todavía. En un segundo PC con Windows aparecerá la advertencia de **SmartScreen** (*Más información → Ejecutar de todas formas*). Para distribución pública se evaluará un programa OSS como SignPath Foundation.
