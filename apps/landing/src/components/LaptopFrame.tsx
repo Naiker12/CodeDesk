@@ -20,7 +20,7 @@ export function LaptopFrame({
         <img src={src} alt={alt} className="laptop-screen-img" />
       </div>
       <img
-        src="/mockups/laptop-front.webp"
+        src="./mockups/laptop-front.webp"
         alt=""
         aria-hidden="true"
         className="laptop-shell-img"

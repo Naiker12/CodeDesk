@@ -304,20 +304,20 @@ export default function App() {
             <div className="fan-item fan-phone">
               <div className="device-phone">
                 <div className="device-phone-speaker" aria-hidden="true" />
-                <img src="/screenshots/inicio-movil-claro.png" alt="CodeDesk en pantalla móvil" />
+                <img src="./screenshots/inicio-movil-claro.png" alt="CodeDesk en pantalla móvil" />
               </div>
             </div>
 
             <div className="fan-item fan-center">
               <LaptopFrame
-                src="/screenshots/inicio-claro.png"
+                src="./screenshots/inicio-claro.png"
                 alt="CodeDesk escritorio principal en laptop realista"
               />
             </div>
 
             <div className="fan-item fan-angled">
               <img
-                src="/mockups/laptop-angled.webp"
+                src="./mockups/laptop-angled.webp"
                 alt="CodeDesk introducción animada en MacBook Pro"
                 className="angled-laptop-img"
               />

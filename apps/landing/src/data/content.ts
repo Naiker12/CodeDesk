@@ -52,9 +52,9 @@ export const STORY_STEPS: readonly StoryStep[] = [
     fg: '#ffffff',
     muted: 'rgba(255,255,255,0.86)',
     deviceType: 'phone-pc',
-    image: '/screenshots/inicio-claro.png',
+    image: './screenshots/inicio-claro.png',
     alt: 'Vista de escritorio con ID y OTP de CodeDesk',
-    secondaryImage: '/screenshots/inicio-movil-claro.png',
+    secondaryImage: './screenshots/inicio-movil-claro.png',
     secondaryAlt: 'Vista móvil adaptable de CodeDesk',
   },
   {
@@ -66,7 +66,7 @@ export const STORY_STEPS: readonly StoryStep[] = [
     fg: '#15221a',
     muted: '#344225',
     deviceType: 'pc',
-    image: '/screenshots/modal-p2p-claro.png',
+    image: './screenshots/modal-p2p-claro.png',
     alt: 'Modal de conexión P2P con permisos explícitos',
   },
   {
@@ -78,7 +78,7 @@ export const STORY_STEPS: readonly StoryStep[] = [
     fg: '#15221a',
     muted: '#415247',
     deviceType: 'pc-alt',
-    image: '/screenshots/intro-claro.png',
+    image: './screenshots/intro-claro.png',
     alt: 'Onboarding animado de CodeDesk',
   },
   {
@@ -90,7 +90,7 @@ export const STORY_STEPS: readonly StoryStep[] = [
     fg: '#15221a',
     muted: '#4c524a',
     deviceType: 'pc',
-    image: '/screenshots/archivos-claro.png',
+    image: './screenshots/archivos-claro.png',
     alt: 'Vista de transferencia de archivos de CodeDesk',
   },
 ];
