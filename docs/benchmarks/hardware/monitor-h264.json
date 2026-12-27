@@ -1,0 +1,98 @@
+{
+  "source": "windows-monitor",
+  "adapter": "Intel(R) UHD Graphics 630 (Vulkan)",
+  "elapsed_seconds": 5.3524123,
+  "gpu_initialization_seconds": 0.2726898,
+  "capture_active_seconds": 5.0003887,
+  "frames_received": 253,
+  "pending_frames_overwritten": 202,
+  "frames_submitted": 49,
+  "frame_width": 1920,
+  "frame_height": 1080,
+  "mean_callback_to_submit_ms": 119.57443061224494,
+  "max_callback_to_submit_ms": 276.79720000000003,
+  "first_frame_after_start_ms": 454.9278,
+  "gpu_pattern_verified": null,
+  "measurement_note": "Callback-to-submit age includes CPU readback, handoff and GPU upload submission. It is NOT input-to-photon latency, GPU completion or network latency. Frames are never saved.",
+  "error": null,
+  "codec": "H.264 / OpenH264 software / I420 GPU",
+  "configured_fps": 30,
+  "requested_bitrate_kbps": 8000,
+  "gpu_upload_bytes": 152409600,
+  "gpu_upload_cpu_time": {
+    "samples": 49,
+    "mean_ms": 3.385375510204082,
+    "p50_ms": 1.5207,
+    "p95_ms": 3.3644,
+    "max_ms": 82.2992
+  },
+  "callback_to_submit": {
+    "samples": 49,
+    "mean_ms": 119.57443061224494,
+    "p50_ms": 117.0577,
+    "p95_ms": 142.15140000000002,
+    "max_ms": 276.79720000000003
+  },
+  "pipeline_runs": [
+    {
+      "encoder_backend": "OpenH264 software",
+      "decoder_backend": "OpenH264 software",
+      "zero_copy_gpu": false,
+      "cpu_frame_copies": 200,
+      "compressed_packet_bytes_copied": 160951,
+      "source_frames_received": 253,
+      "source_frames_overwritten": 202,
+      "decoded_frames_overwritten": 0,
+      "frames_processed": 50,
+      "encoded_packets": 50,
+      "keyframes": 1,
+      "encoder_skipped_frames": 0,
+      "decoded_frames": 50,
+      "encoded_bytes": 160951,
+      "raw_rgba_bytes_encoded": 414720000,
+      "compression_ratio": 2576.6848295443956,
+      "readback": {
+        "samples": 50,
+        "mean_ms": 4.088420000000002,
+        "p50_ms": 4.0427,
+        "p95_ms": 4.4258,
+        "max_ms": 5.7993999999999994
+      },
+      "row_copy": {
+        "samples": 50,
+        "mean_ms": 2.3435259999999998,
+        "p50_ms": 2.2580999999999998,
+        "p95_ms": 3.099,
+        "max_ms": 4.8492
+      },
+      "capture_queue_wait": {
+        "samples": 50,
+        "mean_ms": 10.975913999999998,
+        "p50_ms": 7.7551999999999985,
+        "p95_ms": 34.117,
+        "max_ms": 47.3309
+      },
+      "input_color_conversion": {
+        "samples": 50,
+        "mean_ms": 6.543159999999997,
+        "p50_ms": 6.9489,
+        "p95_ms": 8.9488,
+        "max_ms": 9.578100000000001
+      },
+      "encode": {
+        "samples": 50,
+        "mean_ms": 82.955458,
+        "p50_ms": 81.42729999999999,
+        "p95_ms": 105.1433,
+        "max_ms": 132.36999999999998
+      },
+      "decode_and_pack": {
+        "samples": 50,
+        "mean_ms": 7.190120000000002,
+        "p50_ms": 6.5252,
+        "p95_ms": 9.957600000000001,
+        "max_ms": 42.062000000000005
+      }
+    }
+  ]
+}

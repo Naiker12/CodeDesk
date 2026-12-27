@@ -1,0 +1,31 @@
+[package]
+name = "codedesk-viewer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+[dependencies]
+winit = "0.30"
+wgpu = "24"
+pollster = "0.4"
+codedesk-domain = { path = "../../crates/domain" }
+codedesk-application = { path = "../../crates/application" }
+codedesk-protocol = { path = "../../crates/protocol" }
+codedesk-infra-audio = { path = "../../crates/infra-audio" }
+codedesk-infra-capture = { path = "../../crates/infra-capture" }
+codedesk-infra-codec = { path = "../../crates/infra-codec" }
+codedesk-infra-crypto = { path = "../../crates/infra-crypto" }
+codedesk-infra-input = { path = "../../crates/infra-input" }
+codedesk-infra-net = { path = "../../crates/infra-net" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Direct3D_Fxc",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }

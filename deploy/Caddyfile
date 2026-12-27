@@ -1,0 +1,7 @@
+{$CODEDESK_DOMAIN} {
+    encode gzip
+    request_body {
+        max_size 8KB
+    }
+    reverse_proxy rendezvous:21116
+}

@@ -1,0 +1,98 @@
+{
+  "source": "iroh-remote-host",
+  "adapter": "Intel(R) UHD Graphics 630 (D3D11)",
+  "elapsed_seconds": 4.4092706,
+  "gpu_initialization_seconds": 0.2703067,
+  "capture_active_seconds": 4.0005312,
+  "frames_received": 79,
+  "pending_frames_overwritten": 0,
+  "frames_submitted": 73,
+  "frame_width": 1920,
+  "frame_height": 1080,
+  "mean_callback_to_submit_ms": 3.693419178082193,
+  "max_callback_to_submit_ms": 183.9707,
+  "first_frame_after_start_ms": 1617.6489,
+  "gpu_pattern_verified": true,
+  "measurement_note": "Zero-copy D3D11 pipeline: no CPU readback, conversion or upload of raw frames. Only compressed H.264 packets cross CPU memory. Callback-to-submit measures frame capture to D3D11 Present submission (NOT input-to-photon or network latency). Frames are never saved.",
+  "error": null,
+  "codec": "H.264 / D3D11 zero-copy / MF hardware encoder / MF DXVA decoder",
+  "configured_fps": 30,
+  "requested_bitrate_kbps": 8000,
+  "gpu_upload_bytes": 0,
+  "gpu_upload_cpu_time": {
+    "samples": 73,
+    "mean_ms": 0.009201369863013694,
+    "p50_ms": 0.0009,
+    "p95_ms": 0.0024,
+    "max_ms": 0.5967
+  },
+  "callback_to_submit": {
+    "samples": 73,
+    "mean_ms": 3.693419178082193,
+    "p50_ms": 1.0694000000000001,
+    "p95_ms": 2.4952,
+    "max_ms": 183.9707
+  },
+  "pipeline_runs": [
+    {
+      "encoder_backend": "remote iroh peer",
+      "decoder_backend": "Media Foundation DXVA D3D11: Microsoft H264 Video Decoder MFT",
+      "zero_copy_gpu": true,
+      "cpu_frame_copies": 0,
+      "compressed_packet_bytes_copied": 1633420,
+      "source_frames_received": 79,
+      "source_frames_overwritten": 0,
+      "decoded_frames_overwritten": 5,
+      "frames_processed": 79,
+      "encoded_packets": 79,
+      "keyframes": 2,
+      "encoder_skipped_frames": 0,
+      "decoded_frames": 79,
+      "encoded_bytes": 1633420,
+      "raw_rgba_bytes_encoded": 655257600,
+      "compression_ratio": 401.1568365760184,
+      "readback": {
+        "samples": 0,
+        "mean_ms": null,
+        "p50_ms": null,
+        "p95_ms": null,
+        "max_ms": null
+      },
+      "row_copy": {
+        "samples": 0,
+        "mean_ms": null,
+        "p50_ms": null,
+        "p95_ms": null,
+        "max_ms": null
+      },
+      "capture_queue_wait": {
+        "samples": 0,
+        "mean_ms": null,
+        "p50_ms": null,
+        "p95_ms": null,
+        "max_ms": null
+      },
+      "input_color_conversion": {
+        "samples": 0,
+        "mean_ms": null,
+        "p50_ms": null,
+        "p95_ms": null,
+        "max_ms": null
+      },
+      "encode": {
+        "samples": 0,
+        "mean_ms": null,
+        "p50_ms": null,
+        "p95_ms": null,
+        "max_ms": null
+      },
+      "decode_and_pack": {
+        "samples": 79,
+        "mean_ms": 0.9341873417721518,
+        "p50_ms": 0.5088,
+        "p95_ms": 1.3424,
+        "max_ms": 28.037
+      }
+    }
+  ]
+}

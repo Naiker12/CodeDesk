@@ -1,0 +1,34 @@
+[workspace]
+resolver = "2"
+members = ["crates/domain", "crates/application", "crates/protocol", "crates/infra-audio", "crates/infra-capture", "crates/infra-codec", "crates/infra-crypto", "crates/infra-files", "crates/infra-input", "crates/infra-net", "crates/infra-storage", "apps/rendezvous", "apps/desktop/src-tauri", "apps/viewer"]
+default-members = ["crates/domain", "crates/application", "crates/protocol"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+
+[profile.dev]
+# Keep stack traces usable while avoiding multi-GB PDB/incremental bloat on Windows.
+debug = "line-tables-only"
+incremental = false
+
+[profile.dev.package."*"]
+# Third-party crates (windows, wgpu, tauri, iroh) dominate target/ size and rustc RAM when debug=true.
+debug = 0
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+
+# Keep codec color conversion optimized even in the interactive debug viewer.
+# Avoid target-cpu=native so the build remains portable between x86_64 machines.
+[profile.dev.package.openh264]
+opt-level = 3
+[profile.dev.package.wide]
+opt-level = 3
+[profile.dev.package.openh264-sys2]
+opt-level = 3
+[profile.dev.package.codedesk-infra-codec]
+opt-level = 3

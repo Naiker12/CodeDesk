@@ -1,0 +1,93 @@
+{
+  "source": "windows-monitor",
+  "adapter": "Intel(R) UHD Graphics 630 (Vulkan)",
+  "elapsed_seconds": 5.2066883,
+  "gpu_initialization_seconds": 0.1899729,
+  "capture_active_seconds": 5.0007804,
+  "frames_received": 196,
+  "pending_frames_overwritten": 0,
+  "frames_submitted": 195,
+  "frame_width": 1920,
+  "frame_height": 1080,
+  "mean_callback_to_submit_ms": 9.061171794871795,
+  "max_callback_to_submit_ms": 23.209600000000002,
+  "first_frame_after_start_ms": 166.6269,
+  "gpu_pattern_verified": null,
+  "measurement_note": "Callback-to-submit age includes CPU readback, handoff and GPU upload submission. It is NOT input-to-photon latency, GPU completion or network latency. Frames are never saved.",
+  "error": null,
+  "codec": "raw RGBA",
+  "configured_fps": 30,
+  "requested_bitrate_kbps": 8000,
+  "gpu_upload_bytes": 1617408000,
+  "gpu_upload_cpu_time": {
+    "samples": 195,
+    "mean_ms": 1.9378333333333342,
+    "p50_ms": 1.7753999999999999,
+    "p95_ms": 2.8056,
+    "max_ms": 11.3185
+  },
+  "callback_to_submit": {
+    "samples": 195,
+    "mean_ms": 9.061171794871795,
+    "p50_ms": 8.342699999999999,
+    "p95_ms": 12.5565,
+    "max_ms": 23.209600000000002
+  },
+  "pipeline_runs": [
+    {
+      "source_frames_received": 196,
+      "source_frames_overwritten": 0,
+      "decoded_frames_overwritten": 1,
+      "frames_processed": 196,
+      "encoded_packets": 0,
+      "keyframes": 0,
+      "encoder_skipped_frames": 0,
+      "decoded_frames": 0,
+      "encoded_bytes": 0,
+      "raw_rgba_bytes_encoded": 0,
+      "compression_ratio": null,
+      "readback": {
+        "samples": 196,
+        "mean_ms": 4.352188775510204,
+        "p50_ms": 4.0161,
+        "p95_ms": 5.9989,
+        "max_ms": 8.903599999999999
+      },
+      "row_copy": {
+        "samples": 196,
+        "mean_ms": 1.703742857142857,
+        "p50_ms": 1.4446,
+        "p95_ms": 2.8735000000000004,
+        "max_ms": 4.4398
+      },
+      "capture_queue_wait": {
+        "samples": 196,
+        "mean_ms": 0.06593163265306126,
+        "p50_ms": 0.06380000000000008,
+        "p95_ms": 0.11070000000000002,
+        "max_ms": 0.15850000000000142
+      },
+      "rgba_to_i420": {
+        "samples": 0,
+        "mean_ms": null,
+        "p50_ms": null,
+        "p95_ms": null,
+        "max_ms": null
+      },
+      "encode": {
+        "samples": 0,
+        "mean_ms": null,
+        "p50_ms": null,
+        "p95_ms": null,
+        "max_ms": null
+      },
+      "decode_and_pack": {
+        "samples": 0,
+        "mean_ms": null,
+        "p50_ms": null,
+        "p95_ms": null,
+        "max_ms": null
+      }
+    }
+  ]
+}

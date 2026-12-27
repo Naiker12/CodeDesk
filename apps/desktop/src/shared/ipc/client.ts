@@ -1,0 +1,101 @@
+// Copyright (c) 2026 Naiker Codes
+// SPDX-License-Identifier: AGPL-3.0-only
+
+import { invoke, isTauri } from '@tauri-apps/api/core';
+
+export interface MonitorDto {
+  index: number;
+  name: string;
+  width: number;
+  height: number;
+}
+
+export interface P2pStatusDto {
+  running: boolean;
+  exitCode: number | null;
+  lastError: string | null;
+  role: string | null;
+}
+
+export interface HostParams {
+  codec: 'h264' | 'h264-hw';
+  deviceId: string;
+  rendezvousUrl: string;
+  otp: string;
+  allowInput: boolean;
+  allowClipboard: boolean;
+  allowFiles?: boolean;
+  allowAudio?: boolean;
+  receiveDir?: string | null;
+  monitor?: number;
+  relay: boolean;
+}
+
+export interface ConnectParams {
+  codec: 'h264' | 'h264-hw';
+  remoteId: string;
+  rendezvousUrl: string;
+  otp: string;
+  requestInput: boolean;
+  requestClipboard: boolean;
+  requestFiles?: boolean;
+  requestAudio?: boolean;
+  sendFile?: string | null;
+  relay: boolean;
+}
+
+const OTP_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+
+/** CSPRNG 8-char unambiguous OTP matching codedesk-infra-crypto. */
+export function generateOtp(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(8));
+  return Array.from(bytes, b => OTP_ALPHABET[b % OTP_ALPHABET.length]).join('');
+}
+
+export function requireDesktopMessage(): string {
+  return 'Esta acción requiere la app de escritorio (npm run desktop).';
+}
+
+export const p2pClient = {
+  isAvailable(): boolean {
+    return isTauri();
+  },
+  async listMonitors(): Promise<MonitorDto[]> {
+    if (!isTauri()) return [];
+    return invoke<MonitorDto[]>('list_monitors');
+  },
+  async checkPresence(rendezvousUrl: string, ids: string[]): Promise<string[]> {
+    if (!isTauri() || !ids.length) return [];
+    return invoke<string[]>('check_peer_presence', { rendezvousUrl, ids });
+  },
+  async pickFile(): Promise<string | null> {
+    if (!isTauri()) return null;
+    return invoke<string | null>('pick_file');
+  },
+  async pickFolder(): Promise<string | null> {
+    if (!isTauri()) return null;
+    return invoke<string | null>('pick_folder');
+  },
+  async openLocalViewer(codec: 'raw' | 'h264' | 'h264-hw', monitor?: number): Promise<void> {
+    if (!isTauri()) throw new Error(requireDesktopMessage());
+    await invoke('open_local_viewer', { codec, monitor: monitor ?? null });
+  },
+  async startHost(params: HostParams): Promise<void> {
+    if (!isTauri()) throw new Error(requireDesktopMessage());
+    await invoke('start_p2p_host', { ...params });
+  },
+  async connectPeer(params: ConnectParams): Promise<void> {
+    if (!isTauri()) throw new Error(requireDesktopMessage());
+    await invoke('connect_p2p_peer', { ...params });
+  },
+  async getStatus(): Promise<P2pStatusDto> {
+    if (!isTauri()) {
+      return { running: false, exitCode: null, lastError: null, role: null };
+    }
+    return invoke<P2pStatusDto>('get_p2p_status');
+  },
+  async stop(): Promise<void> {
+    if (!isTauri()) return;
+    await invoke('stop_p2p_processes');
+  },
+};

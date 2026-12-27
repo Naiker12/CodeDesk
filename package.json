@@ -1,0 +1,18 @@
+{
+  "name": "codedesk", "private": true, "version": "0.1.0", "type": "module",
+  "workspaces": ["apps/desktop"],
+  "scripts": {
+    "dev": "npm run dev -w @codedesk/desktop",
+    "build": "npm run build -w @codedesk/desktop",
+    "desktop": "cargo build -p codedesk-viewer && npm run tauri -w @codedesk/desktop -- dev",
+    "viewer": "cargo run -p codedesk-viewer --",
+    "viewer:build": "cargo build -p codedesk-viewer",
+    "benchmark:video": "cargo build -p codedesk-viewer && node scripts/benchmark-video.mjs",
+    "benchmark:hardware": "cargo build -p codedesk-viewer && node scripts/benchmark-hardware.mjs",
+    "test:p2p": "cargo build -p codedesk-viewer && node scripts/test-p2p-loopback.mjs",
+    "release:windows": "node scripts/prepare-release.mjs",
+    "test": "npm run test -w @codedesk/desktop",
+    "test:e2e": "npm exec -w @codedesk/desktop -- playwright test",
+    "test:rust": "cargo test -p codedesk-domain -p codedesk-application -p codedesk-protocol -p codedesk-infra-audio -p codedesk-infra-capture -p codedesk-infra-codec -p codedesk-infra-crypto -p codedesk-infra-files -p codedesk-infra-input -p codedesk-infra-net -p codedesk-infra-storage -p codedesk-rendezvous -p codedesk-viewer"
+  }
+}

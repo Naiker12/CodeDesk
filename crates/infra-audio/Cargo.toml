@@ -1,0 +1,26 @@
+[package]
+name = "codedesk-infra-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["opus", "device"]
+opus = ["dep:opus1"]
+device = ["dep:cpal"]
+
+[dependencies]
+codedesk-application = { path = "../application" }
+codedesk-domain = { path = "../domain" }
+codedesk-protocol = { path = "../protocol" }
+cpal = { version = "0.18.2", optional = true }
+opus1 = { version = "0.3.0", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+] }

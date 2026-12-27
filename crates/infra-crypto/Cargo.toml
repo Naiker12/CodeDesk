@@ -1,0 +1,19 @@
+[package]
+name = "codedesk-infra-crypto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+blake3 = "1.8"
+getrandom = "0.4"
+hmac = "0.12"
+sha2 = "0.10"
+spake2 = "0.4"
+subtle = "2.6"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+] }

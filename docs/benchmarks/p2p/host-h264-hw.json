@@ -1,0 +1,51 @@
+{
+  "role": "iroh-host",
+  "endpoint_id": "7d73c812ecf1420f28246649c0accb5108a17dc7efadafd9d7556ae5100c8b77",
+  "peer_id": "18466452ea6cd2ce10e95919505513b7201fe61814ba5f0b6f7b0842476747fd",
+  "negotiated_codec": "h264-hw",
+  "auth_ok": true,
+  "granted_input": true,
+  "granted_clipboard": true,
+  "input_events_applied": 0,
+  "input_events_denied": 0,
+  "clipboard_events_applied": 0,
+  "encoder_backend": "Media Foundation hardware D3D11: Intel® Quick Sync Video H.264 Encoder MFT",
+  "zero_copy_gpu": true,
+  "cpu_frame_copies": 0,
+  "compressed_packet_bytes_copied": 2300044,
+  "frames_encoded": 99,
+  "keyframes_encoded": 2,
+  "elapsed_seconds": 4.8245667,
+  "input_color_conversion": {
+    "samples": 99,
+    "mean_ms": 1.008133333333333,
+    "p50_ms": 0.6443,
+    "p95_ms": 2.1302,
+    "max_ms": 17.8755
+  },
+  "encode": {
+    "samples": 99,
+    "mean_ms": 11.607413131313129,
+    "p50_ms": 11.4502,
+    "p95_ms": 13.0688,
+    "max_ms": 21.312
+  },
+  "net": {
+    "frames_sent": 98,
+    "frames_dropped_backpressure": 0,
+    "keyframes_sent": 2,
+    "bytes_sent": 2270044,
+    "frames_received": 0,
+    "keyframes_received": 0,
+    "bytes_received": 0,
+    "keyframe_requests_sent": 0,
+    "keyframe_requests_received": 0,
+    "input_events_sent": 0,
+    "input_events_received": 0,
+    "clipboard_messages_sent": 0,
+    "clipboard_messages_received": 0,
+    "auth_failures": 0,
+    "peer_closed": true
+  },
+  "error": null
+}

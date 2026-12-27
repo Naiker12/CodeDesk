@@ -1,0 +1,18 @@
+{
+  "source": "windows-monitor",
+  "adapter": "Intel(R) UHD Graphics 630 (Vulkan)",
+  "elapsed_seconds": 5.3300342,
+  "gpu_initialization_seconds": 0.3211189,
+  "capture_active_seconds": 5.0003725,
+  "frames_received": 96,
+  "pending_frames_overwritten": 0,
+  "frames_submitted": 96,
+  "frame_width": 1920,
+  "frame_height": 1080,
+  "mean_callback_to_submit_ms": 36.17333229166666,
+  "max_callback_to_submit_ms": 64.5371,
+  "first_frame_after_start_ms": 161.95780000000002,
+  "gpu_pattern_verified": null,
+  "measurement_note": "Callback-to-submit age includes CPU readback, handoff and GPU upload submission. It is NOT input-to-photon latency, GPU completion or network latency. Frames are never saved.",
+  "error": null
+}

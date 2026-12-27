@@ -1,0 +1,61 @@
+{
+  "note": "Single debug-build runs, simple synthetic pattern. Not a general codec compression or latency benchmark.",
+  "results": [
+    {
+      "size": "640x360",
+      "codec": "raw",
+      "seconds": 5.0002539,
+      "frames": 149,
+      "fps": 29.79848683283863,
+      "mean_ms": 2.7621422818791954,
+      "p95_ms": 3.3466,
+      "gpu_upload_bytes": 137318400,
+      "encode_ms": null,
+      "conversion_ms": null,
+      "encoded_bytes": 0,
+      "verified": true
+    },
+    {
+      "size": "640x360",
+      "codec": "h264",
+      "seconds": 5.0002407,
+      "frames": 149,
+      "fps": 29.798565497056973,
+      "mean_ms": 8.439161744966446,
+      "p95_ms": 15.9048,
+      "gpu_upload_bytes": 51494400,
+      "encode_ms": 5.823169999999998,
+      "conversion_ms": 0.46600066666666684,
+      "encoded_bytes": 6925,
+      "verified": true
+    },
+    {
+      "size": "1920x1080",
+      "codec": "raw",
+      "seconds": 5.0003896,
+      "frames": 149,
+      "fps": 29.79767816491739,
+      "mean_ms": 5.642855704697987,
+      "p95_ms": 7.4008,
+      "gpu_upload_bytes": 1235865600,
+      "encode_ms": null,
+      "conversion_ms": null,
+      "encoded_bytes": 0,
+      "verified": true
+    },
+    {
+      "size": "1920x1080",
+      "codec": "h264",
+      "seconds": 5.0004883,
+      "frames": 145,
+      "fps": 28.997168136559786,
+      "mean_ms": 40.49389655172417,
+      "p95_ms": 62.0145,
+      "gpu_upload_bytes": 451008000,
+      "encode_ms": 25.93368413793104,
+      "conversion_ms": 2.4784731034482745,
+      "encoded_bytes": 23698,
+      "verified": true
+    }
+  ]
+}

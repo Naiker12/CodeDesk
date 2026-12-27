@@ -1,0 +1,27 @@
+/* Copyright (c) 2026 Naiker Codes */
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
+/* Keep supporting text readable at normal desktop scaling. */
+@media (min-width: 921px) {
+  .titlebar-caption,.command-trigger{font-size:11px}
+  .version-chip{font-size:10px}
+  .nav-item{font-size:11px}
+  .section-title p{font-size:13px}
+  .eyebrow,.field-eyebrow{font-size:10px}
+  .device-tag{font-size:12px}
+  .password-row{font-size:12px;gap:10px}
+  .password-row code{font-size:14px}
+  .id-caption{font-size:11px}
+  .remote-form>label{font-size:15px}
+  .button{font-size:12px}
+  .button-sm{font-size:11px}
+  .segments button{font-size:11px}
+  .input-hint,.trust-strip,.trust-strip>button{font-size:10px}
+  .list-heading p,.text-button{font-size:11px}
+  .table-head{font-size:9px}
+  .device-name strong{font-size:13px}
+  .device-name>div>span{font-size:10px}
+  .device-row>code{font-size:14px}
+  .status{font-size:11px}
+  .bottom-tip,.app-footer,.statusbar{font-size:10px}
+}

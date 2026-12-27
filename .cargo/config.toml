@@ -1,0 +1,3 @@
+[build]
+# Keep parallel rustc memory bounded on 8-12 GB machines (windows + wgpu + iroh + tauri).
+jobs = 2
