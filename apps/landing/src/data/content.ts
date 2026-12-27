@@ -3,9 +3,152 @@
 
 export const REPO_URL = 'https://github.com/Naiker12/CodeDesk';
 export const RELEASES_URL = 'https://github.com/Naiker12/CodeDesk/releases';
+export const RELEASE_TAG_URL = 'https://github.com/Naiker12/CodeDesk/releases/tag/v0.1.0';
+const RELEASE_DL_BASE = 'https://github.com/Naiker12/CodeDesk/releases/download/v0.1.0';
 export const LICENSE_URL = 'https://github.com/Naiker12/CodeDesk/blob/main/LICENSE';
 export const SECURITY_URL = 'https://github.com/Naiker12/CodeDesk/blob/main/SECURITY.md';
 export const DOCS_URL = 'https://github.com/Naiker12/CodeDesk/blob/main/docs/release-and-testing.md';
+
+export interface DownloadOption {
+  id: string;
+  label: string;
+  fileName: string;
+  size?: string;
+  badge?: string;
+  recommended?: boolean;
+  icon: 'windows' | 'linux' | 'macos' | 'hash' | 'scroll' | 'github';
+  action: 'download' | 'scroll' | 'external';
+  href: string;
+  keywords: string;
+}
+
+export interface DownloadGroup {
+  id: string;
+  label: string;
+  items: readonly DownloadOption[];
+}
+
+export const DOWNLOAD_GROUPS: readonly DownloadGroup[] = [
+  {
+    id: 'windows',
+    label: 'Windows x64 · App completa',
+    items: [
+      {
+        id: 'win-nsis',
+        label: 'Instalador NSIS (.exe)',
+        fileName: 'CodeDesk_0.1.0_x64-setup.exe',
+        size: '7.93 MB',
+        badge: 'Recomendado',
+        recommended: true,
+        icon: 'windows',
+        action: 'download',
+        href: `${RELEASE_DL_BASE}/CodeDesk_0.1.0_x64-setup.exe`,
+        keywords: 'windows win64 nsis exe setup instalador recomendado pc escritorio',
+      },
+      {
+        id: 'win-msi',
+        label: 'Instalador MSI (.msi)',
+        fileName: 'CodeDesk_0.1.0_x64_en-US.msi',
+        size: '10.99 MB',
+        icon: 'windows',
+        action: 'download',
+        href: `${RELEASE_DL_BASE}/CodeDesk_0.1.0_x64_en-US.msi`,
+        keywords: 'windows win64 msi empresa instalador pc escritorio',
+      },
+      {
+        id: 'win-portable',
+        label: 'Versión portable (.zip)',
+        fileName: 'CodeDesk-v0.1.0-portable-windows-x64.zip',
+        size: '11.09 MB',
+        badge: 'Sin instalar',
+        icon: 'windows',
+        action: 'download',
+        href: `${RELEASE_DL_BASE}/CodeDesk-v0.1.0-portable-windows-x64.zip`,
+        keywords: 'windows win64 portable zip usb sin instalacion',
+      },
+      {
+        id: 'win-rendezvous',
+        label: 'Servidor rendezvous (.exe)',
+        fileName: 'codedesk-rendezvous-v0.1.0-x86_64-pc-windows-msvc.exe',
+        size: '670 KB',
+        badge: 'CLI',
+        icon: 'windows',
+        action: 'download',
+        href: `${RELEASE_DL_BASE}/codedesk-rendezvous-v0.1.0-x86_64-pc-windows-msvc.exe`,
+        keywords: 'windows servidor rendezvous cli selfhost exe',
+      },
+    ],
+  },
+  {
+    id: 'linux',
+    label: 'Linux x86_64 · Servidor',
+    items: [
+      {
+        id: 'linux-rendezvous',
+        label: 'Servidor rendezvous (.tar.gz)',
+        fileName: 'codedesk-rendezvous-v0.1.0-x86_64-unknown-linux-gnu.tar.gz',
+        size: '371 KB',
+        badge: 'CLI',
+        icon: 'linux',
+        action: 'download',
+        href: `${RELEASE_DL_BASE}/codedesk-rendezvous-v0.1.0-x86_64-unknown-linux-gnu.tar.gz`,
+        keywords: 'linux ubuntu debian x64 servidor rendezvous cli docker tar gz',
+      },
+    ],
+  },
+  {
+    id: 'macos',
+    label: 'macOS arm64 · Servidor',
+    items: [
+      {
+        id: 'mac-rendezvous',
+        label: 'Servidor rendezvous (.tar.gz)',
+        fileName: 'codedesk-rendezvous-v0.1.0-aarch64-apple-darwin.tar.gz',
+        size: '328 KB',
+        badge: 'CLI',
+        icon: 'macos',
+        action: 'download',
+        href: `${RELEASE_DL_BASE}/codedesk-rendezvous-v0.1.0-aarch64-apple-darwin.tar.gz`,
+        keywords: 'macos mac apple silicon arm64 m1 m2 m3 servidor rendezvous cli tar gz',
+      },
+    ],
+  },
+  {
+    id: 'extras',
+    label: 'Verificación y más',
+    items: [
+      {
+        id: 'sha256',
+        label: 'Sumas de verificación SHA-256',
+        fileName: 'SHA256SUMS.txt',
+        size: '663 B',
+        badge: 'Hash',
+        icon: 'hash',
+        action: 'download',
+        href: `${RELEASE_DL_BASE}/SHA256SUMS.txt`,
+        keywords: 'sha256 checksum hash integridad verificar seguridad txt',
+      },
+      {
+        id: 'jump-downloads',
+        label: 'Ir a la sección de descargas',
+        fileName: 'Matriz de plataformas y estado',
+        icon: 'scroll',
+        action: 'scroll',
+        href: '#descargas',
+        keywords: 'seccion matriz todas plataformas android ios ver descargas',
+      },
+      {
+        id: 'github-release',
+        label: 'Ver release v0.1.0 en GitHub',
+        fileName: 'Notas de versión y binarios',
+        icon: 'github',
+        action: 'external',
+        href: RELEASE_TAG_URL,
+        keywords: 'github release v0.1.0 notas changelog',
+      },
+    ],
+  },
+];
 
 export interface HeroPillar {
   id: string;
@@ -175,7 +318,7 @@ export const PLATFORMS: readonly PlatformCard[] = [
     status: 'Disponible v0.1.0',
     available: true,
     description: 'App de escritorio completa con captura D3D11, audio WASAPI y servidor rendezvous.',
-    artifacts: ['NSIS .exe (7.92 MB)', 'MSI .msi (10.99 MB)', 'Portable .zip (10.68 MB)', 'rendezvous.exe (0.65 MB)'],
+    artifacts: ['NSIS .exe (7.93 MB)', 'MSI .msi (10.99 MB)', 'Portable .zip (11.09 MB)', 'rendezvous.exe (670 KB)'],
     actionLabel: 'Descargar v0.1.0',
     href: RELEASES_URL,
   },

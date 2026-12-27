@@ -4,6 +4,7 @@
 import { ArrowRight, ArrowUpRight, Menu, X } from 'lucide-react';
 import { useEffect, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
 import { Counter } from './components/Counter';
+import { DownloadCombobox } from './components/DownloadCombobox';
 import { LaptopFrame } from './components/LaptopFrame';
 import { Reveal } from './components/Reveal';
 import {
@@ -162,12 +163,13 @@ export default function App() {
                 </a>
               ))}
             </nav>
-            <Button asChild size="sm" className="nav-cta">
-              <a href={RELEASES_URL} target="_blank" rel="noreferrer">
-                <WindowsIcon size={14} />
-                Descargar
-              </a>
-            </Button>
+            <DownloadCombobox
+              label="Descargar"
+              size="sm"
+              className="nav-cta"
+              align="end"
+              triggerIconSize={14}
+            />
             <button
               type="button"
               className="nav-menu-btn"
@@ -214,12 +216,7 @@ export default function App() {
             </p>
 
             <div className="hero-ctas hero-anim d-2">
-              <Button asChild size="lg">
-                <a href="#descargas">
-                  <WindowsIcon size={18} />
-                  Descargar v0.1.0
-                </a>
-              </Button>
+              <DownloadCombobox label="Descargar v0.1.0" size="lg" />
               <Button asChild variant="outline" size="lg" className="github-star-btn">
                 <a
                   href={REPO_URL}
@@ -559,12 +556,12 @@ export default function App() {
             <h2>Obtén CodeDesk</h2>
             <p>Gratis, abierto bajo AGPL-3.0 y listo para probar entre dos PCs Windows.</p>
             <div className="hero-ctas">
-              <Button asChild size="lg" className="cta-dark-btn">
-                <a href={RELEASES_URL} target="_blank" rel="noreferrer">
-                  <WindowsIcon size={18} />
-                  Descargar v0.1.0
-                </a>
-              </Button>
+              <DownloadCombobox
+                label="Descargar v0.1.0"
+                size="lg"
+                side="top"
+                className="cta-dark-btn"
+              />
               <Button asChild variant="outline" size="lg" className="cta-light-btn">
                 <a href={DOCS_URL} target="_blank" rel="noreferrer">
                   Guía de pruebas
