@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { Brand, Computer, Segments } from './components';
+import { UpdateButton } from '../features/updater/UpdateButton';
 import LocalPreview from '../features/local-preview/LocalPreview';
 import { OnboardingDialog } from '../features/onboarding/OnboardingDialog';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
@@ -361,6 +362,7 @@ export default function App() {
         <span className="titlebar-divider" />
         <span className="titlebar-caption">Tu espacio de conexión</span>
         <div className="titlebar-actions">
+          <UpdateButton />
           <button
             className="command-trigger"
             onClick={() => {

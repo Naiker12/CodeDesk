@@ -922,6 +922,18 @@ pub fn stop_p2p_processes(
     Ok(())
 }
 
+/// Cierra todos los procesos viewer antes de instalar una actualización.
+#[tauri::command]
+pub fn stop_all_for_update(state: tauri::State<ViewerProcess>) -> Result<(), String> {
+    for slot in [&state.local, &state.p2p] {
+        let entry = slot.lock().map_err(|_| "Estado no disponible")?.take();
+        if let Some(mut entry) = entry {
+            entry.stop();
+        }
+    }
+    Ok(())
+}
+
 impl Drop for ViewerProcess {
     fn drop(&mut self) {
         if let Some(mut entry) = self

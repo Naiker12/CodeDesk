@@ -11,6 +11,8 @@ use tauri::Manager;
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .setup(|app| {
             let data_dir = app
                 .path()
@@ -44,6 +46,7 @@ fn main() {
             local_viewer::set_windows_notifications,
             local_viewer::notify_windows,
             local_viewer::stop_p2p_processes,
+            local_viewer::stop_all_for_update,
             storage::db_list_contacts,
             storage::db_upsert_contact,
             storage::db_delete_contact,
