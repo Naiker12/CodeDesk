@@ -613,7 +613,6 @@ impl HostSession {
         let host_cfg = self.config.clone();
         let otp = self.otp.clone();
         let host_id_owned = host_id.to_owned();
-        let mut active_grant = self.resume_grant.take();
         let (connection, incoming_addr, mut send_ctrl, mut recv_ctrl, info, host_mac, peer_info) =
             self.runtime.block_on(async move {
                 let incoming = timeout(wait_timeout, endpoint.accept())
@@ -804,6 +803,9 @@ impl HostSession {
             peer_info,
         };
         let mut resumed_ok = false;
+        // Take the single-use grant only after mutual PAKE auth succeeds so 1 s Idle polls
+        // and pre-auth handshake failures never wipe an unexpired reconnect grant.
+        let mut active_grant = self.resume_grant.take();
         let matching_grant = if active_grant.as_ref().is_some_and(|g| {
             Instant::now() < g.expires_at
                 && g.peer_id == info.peer_id
@@ -2825,6 +2827,7 @@ mod tests {
         let ticket = host.ticket().unwrap();
         let (consent_tx, consent_rx) = std::sync::mpsc::channel::<bool>();
         let (resumed_tx, resumed_rx) = std::sync::mpsc::channel::<()>();
+        let (viewer2_done_tx, viewer2_done_rx) = std::sync::mpsc::channel::<()>();
 
         struct TrackConsent {
             prompts: std::sync::mpsc::Sender<bool>,
@@ -2899,6 +2902,8 @@ mod tests {
                     &AtomicBool::new(false),
                 )
                 .unwrap();
+            // Wait until viewer2 has received AuthOk and closed before replacing the session.
+            let _ = viewer2_done_rx.recv_timeout(Duration::from_secs(5));
             // Do NOT issue a second grant; next replay must hit fallback consent (denied).
             host.prepare_for_reconnect();
             let replay_res = host.accept_viewer_with_consent(
@@ -2915,7 +2920,7 @@ mod tests {
         let mut viewer =
             ViewerSession::connect(&ticket, &otp, &v_cfg, Duration::from_secs(5)).unwrap();
         assert_eq!(
-            consent_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            consent_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
             true
         );
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -2961,6 +2966,10 @@ mod tests {
         }
         drop(viewer);
 
+        // Wait past one 1 s Idle poll cycle inside accept_viewer_with_consent to ensure
+        // Idle timeouts do not wipe the unexpired single-use reconnect grant.
+        std::thread::sleep(Duration::from_millis(1200));
+
         // Wrong peer with stolen token cannot bypass consent.
         let mut thief_cfg = config(vec![WireCodec::H264Software], Permissions::VIEW);
         thief_cfg.secret_key = Some(other_key);
@@ -2973,7 +2982,7 @@ mod tests {
         );
         assert!(thief_res.is_err());
         assert_eq!(
-            consent_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            consent_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
             false
         );
 
@@ -2986,11 +2995,12 @@ mod tests {
             Some(saved_token),
         )
         .unwrap();
-        resumed_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        resumed_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         if let Some(conn) = viewer2.connection.take() {
             conn.close(99u32.into(), b"network-drop");
         }
         drop(viewer2);
+        let _ = viewer2_done_tx.send(());
 
         // Replay of the consumed token must fall back to consent (denied).
         let replay = ViewerSession::connect_with_resume(
@@ -3002,7 +3012,7 @@ mod tests {
         );
         assert!(replay.is_err());
         assert_eq!(
-            consent_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            consent_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
             false
         );
         worker.join().unwrap();
