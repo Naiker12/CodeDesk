@@ -27,7 +27,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "PEGA_AQUI_TU_CLAVE_PUBLICA",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDE3QTc3RkMzNzBFOTQxRTcKUldUblFlbHd3MytuRnpwcWZlMDJTa1lYcGh0WG8yaHFVdEpiZzZMT2lyOGZuYXh5N2hwOGdNQmkK",
       "endpoints": ["https://github.com/Naiker12/CodeDesk/releases/latest/download/latest.json"],
       "windows": { "installMode": "passive" }
     }
