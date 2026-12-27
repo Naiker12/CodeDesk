@@ -6,10 +6,14 @@
 mod d3d11_renderer;
 #[cfg(windows)]
 mod gpu_pipeline;
+mod host_guard;
+mod host_presence;
+mod metrics;
 mod options;
 mod pipeline;
 mod remote;
 mod renderer;
+mod session_bar;
 mod source;
 
 use options::{CodecMode, Options};
@@ -30,6 +34,7 @@ use winit::{
 #[derive(Debug)]
 enum Event {
     FrameReady,
+    BarAction(session_bar::BarAction),
 }
 
 enum VideoBackend {
@@ -91,6 +96,7 @@ enum ActiveRenderer {
         adapter_luid: i64,
         displayed: Option<(u64, usize, u64)>,
         pending_at: Option<Instant>,
+        pending_probe: u16,
     },
 }
 impl ActiveRenderer {
@@ -116,10 +122,12 @@ impl ActiveRenderer {
                 renderer,
                 displayed,
                 pending_at,
+                pending_probe,
                 ..
             } => {
                 *displayed = None;
                 *pending_at = None;
+                *pending_probe = 0;
                 renderer.clear();
             }
         }
@@ -138,6 +146,11 @@ struct Report {
     frames_submitted: u64,
     frame_width: u32,
     frame_height: u32,
+    fps_submitted_mean: Option<f64>,
+    fps_submitted_window_last: Option<f64>,
+    fps_received_mean: Option<f64>,
+    fps_decoded_mean: Option<f64>,
+    frame_interval: TimingSummary,
     mean_callback_to_submit_ms: Option<f64>,
     max_callback_to_submit_ms: Option<f64>,
     first_frame_after_start_ms: Option<f64>,
@@ -150,6 +163,11 @@ struct Report {
     gpu_upload_bytes: u64,
     gpu_upload_cpu_time: TimingSummary,
     callback_to_submit: TimingSummary,
+    path: codedesk_infra_net::PathTelemetry,
+    net: codedesk_infra_net::NetStats,
+    latency: metrics::LatencyReport,
+    monitor_switches: u64,
+    reconnects_succeeded: u64,
     pipeline_runs: Vec<PipelineReport>,
 }
 
@@ -168,6 +186,9 @@ struct App {
     report: Report,
     upload_timing: Timing,
     submit_timing: Timing,
+    fps_tracker: metrics::FpsTracker,
+    pending_wgpu_probe: u16,
+    session_bar: Option<session_bar::SessionBar>,
     modifiers: winit::keyboard::ModifiersState,
     input_paused: bool,
 }
@@ -191,7 +212,9 @@ impl App {
             },
             configured_fps: options.fps,
             requested_bitrate_kbps: options.bitrate_kbps,
-            measurement_note: if zero_copy_note {
+            measurement_note: if options.is_remote_viewer() {
+                "Remote latency: control_rtt measures viewer->host->viewer echo over the QUIC control stream; quic_rtt comes from iroh PathStats; input_to_present measures viewer sending WireInput::LatencyProbe on the real input stream until the tagged video frame finishes Present() (zero inter-PC clock skew). With --test-pattern --measure-latency, the top-left cyan/magenta marker verifies pixels end-to-end. Present() submission is NOT optical photodiode input-to-photon latency. Frames and IP addresses are never saved.".into()
+            } else if zero_copy_note {
                 "Zero-copy D3D11 pipeline: no CPU readback, conversion or upload of raw frames. Only compressed H.264 packets cross CPU memory. Callback-to-submit measures frame capture to D3D11 Present submission (NOT input-to-photon or network latency). Frames are never saved.".into()
             } else {
                 "Callback-to-submit age includes CPU readback, handoff and GPU upload submission. It is NOT input-to-photon latency, GPU completion or network latency. Frames are never saved.".into()
@@ -213,6 +236,9 @@ impl App {
             report,
             upload_timing: Timing::default(),
             submit_timing: Timing::default(),
+            fps_tracker: metrics::FpsTracker::default(),
+            pending_wgpu_probe: 0,
+            session_bar: None,
             modifiers: winit::keyboard::ModifiersState::empty(),
             input_paused: false,
         }
@@ -247,6 +273,7 @@ impl App {
                         "CodeDesk — SESIÓN REMOTA iroh + SPAKE2 (GPU D3D11) · Esc: cortar",
                     );
                 }
+                self.ensure_session_bar();
                 return Ok(());
             }
             self.source = Some(VideoBackend::RemoteCpu(remote::RemoteCpuPipeline::start(
@@ -262,6 +289,7 @@ impl App {
                     .window()
                     .set_title("CodeDesk — SESIÓN REMOTA iroh + SPAKE2 · Esc: cortar");
             }
+            self.ensure_session_bar();
             return Ok(());
         }
         #[cfg(windows)]
@@ -301,13 +329,39 @@ impl App {
         Ok(())
     }
     fn stop(&mut self) -> Result<(), String> {
+        self.session_bar = None;
         if let Some(since) = self.capture_active_since.take() {
             self.report.capture_active_seconds += since.elapsed().as_secs_f64();
+        }
+        if self.report.frames_submitted > 0 && self.report.fps_submitted_window_last.is_none() {
+            self.report.fps_submitted_window_last =
+                Some(self.fps_tracker.window_fps(Instant::now()));
         }
         if let Some(mut source) = self.source.take() {
             let result = source.stop();
             let stats = source.stats();
-            self.report.pipeline_runs.push(source.report());
+            let run = source.report();
+            match &source {
+                VideoBackend::RemoteCpu(s) => {
+                    let ui = s.ui_state();
+                    self.report.latency = s.latency_report();
+                    self.report.path = s.path_telemetry();
+                    self.report.net = s.net_stats();
+                    self.report.monitor_switches = ui.monitor_switches;
+                    self.report.reconnects_succeeded = ui.reconnects_succeeded;
+                }
+                #[cfg(windows)]
+                VideoBackend::RemoteGpu(s) => {
+                    let ui = s.ui_state();
+                    self.report.latency = s.latency_report();
+                    self.report.path = s.path_telemetry();
+                    self.report.net = s.net_stats();
+                    self.report.monitor_switches = ui.monitor_switches;
+                    self.report.reconnects_succeeded = ui.reconnects_succeeded;
+                }
+                _ => {}
+            }
+            self.report.pipeline_runs.push(run);
             self.report.frames_received += stats.received;
             self.report.pending_frames_overwritten += stats.overwritten;
             result?;
@@ -336,6 +390,107 @@ impl App {
             _ => {}
         }
     }
+    fn switch_monitor(&self, index: u8) {
+        match &self.source {
+            Some(VideoBackend::RemoteCpu(s)) => s.send_switch_monitor(index),
+            #[cfg(windows)]
+            Some(VideoBackend::RemoteGpu(s)) => s.send_switch_monitor(index),
+            _ => {}
+        }
+    }
+    fn remote_ui_state(&self) -> Option<remote::SessionUiState> {
+        match &self.source {
+            Some(VideoBackend::RemoteCpu(s)) => Some(s.ui_state()),
+            #[cfg(windows)]
+            Some(VideoBackend::RemoteGpu(s)) => Some(s.ui_state()),
+            _ => None,
+        }
+    }
+    fn build_bar_snapshot(&mut self, now: Instant) -> session_bar::BarSnapshot {
+        let ui = self.remote_ui_state().unwrap_or_default();
+        let fps = self.fps_tracker.window_fps(now);
+        let (path_label, rtt_text) = match &self.source {
+            Some(VideoBackend::RemoteCpu(s)) => {
+                let label = match s.path_telemetry().path_kind {
+                    codedesk_infra_net::PathKind::Direct => "directo",
+                    codedesk_infra_net::PathKind::Relay => "relay",
+                    codedesk_infra_net::PathKind::Custom => "otro",
+                    codedesk_infra_net::PathKind::Unknown => "conectando",
+                };
+                let rtt = s
+                    .latest_rtt_ms()
+                    .map(|ms| format!(" · {ms:.0} ms"))
+                    .unwrap_or_default();
+                (label, rtt)
+            }
+            #[cfg(windows)]
+            Some(VideoBackend::RemoteGpu(s)) => {
+                let label = match s.path_telemetry().path_kind {
+                    codedesk_infra_net::PathKind::Direct => "directo",
+                    codedesk_infra_net::PathKind::Relay => "relay",
+                    codedesk_infra_net::PathKind::Custom => "otro",
+                    codedesk_infra_net::PathKind::Unknown => "conectando",
+                };
+                let rtt = s
+                    .latest_rtt_ms()
+                    .map(|ms| format!(" · {ms:.0} ms"))
+                    .unwrap_or_default();
+                (label, rtt)
+            }
+            _ => ("directo", String::new()),
+        };
+        let status_text = if let Some((attempt, max)) = ui.reconnecting {
+            format!("Reconectando ({attempt}/{max})…")
+        } else {
+            format!(
+                "{}×{} · {:.0} FPS{rtt_text} · {path_label}",
+                self.report.frame_width, self.report.frame_height, fps
+            )
+        };
+        let input_label = if !ui.granted_input {
+            "Solo ver".into()
+        } else if self.input_paused {
+            "Input: Pausa".into()
+        } else {
+            "Input: ON".into()
+        };
+        session_bar::BarSnapshot {
+            status_text,
+            monitor_label: ui.monitor_label(),
+            monitor_enabled: ui.monitors.len() >= 2,
+            input_label,
+            input_enabled: ui.granted_input,
+            clipboard_enabled: ui.granted_clipboard,
+        }
+    }
+    fn ensure_session_bar(&mut self) {
+        if self.options.no_toolbar || self.session_bar.is_some() || !self.options.is_remote_viewer()
+        {
+            return;
+        }
+        #[cfg(windows)]
+        {
+            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            let Some(renderer) = &self.renderer else {
+                return;
+            };
+            let Ok(handle) = renderer.window().window_handle() else {
+                return;
+            };
+            let RawWindowHandle::Win32(raw) = handle.as_raw() else {
+                return;
+            };
+            let hwnd = raw.hwnd.get() as usize;
+            let initial = self.build_bar_snapshot(Instant::now());
+            let proxy = self.proxy.clone();
+            match session_bar::SessionBar::start(hwnd, initial, move |action| {
+                let _ = proxy.send_event(Event::BarAction(action));
+            }) {
+                Ok(bar) => self.session_bar = Some(bar),
+                Err(err) => eprintln!("Barra flotante no disponible: {err}"),
+            }
+        }
+    }
     fn fail(&mut self, event_loop: &ActiveEventLoop, error: String) {
         eprintln!("CodeDesk: {error}");
         self.report.error = Some(error);
@@ -344,7 +499,29 @@ impl App {
     fn save_report(&mut self) {
         self.report.gpu_upload_cpu_time = self.upload_timing.summary();
         self.report.callback_to_submit = self.submit_timing.summary();
+        self.report.frame_interval = self.fps_tracker.interval_summary();
         self.report.elapsed_seconds = self.started.elapsed().as_secs_f64();
+        let active_secs = self.report.capture_active_seconds;
+        self.report.fps_submitted_mean = self.fps_tracker.mean_fps(active_secs);
+        if self.report.frames_submitted > 0 && self.report.fps_submitted_window_last.is_none() {
+            self.report.fps_submitted_window_last =
+                Some(self.fps_tracker.window_fps(Instant::now()));
+        }
+        if active_secs > 0.0 {
+            if self.report.frames_received > 0 {
+                self.report.fps_received_mean =
+                    Some(self.report.frames_received as f64 / active_secs);
+            }
+            let total_decoded: u64 = self
+                .report
+                .pipeline_runs
+                .iter()
+                .map(|r| r.decoded_frames)
+                .sum();
+            if total_decoded > 0 {
+                self.report.fps_decoded_mean = Some(total_decoded as f64 / active_secs);
+            }
+        }
         if self.report.frames_submitted > 0 {
             self.report.mean_callback_to_submit_ms =
                 Some(self.age_sum / self.report.frames_submitted as f64);
@@ -415,6 +592,7 @@ impl ApplicationHandler<Event> for App {
                         adapter_luid: luid,
                         displayed: None,
                         pending_at: None,
+                        pending_probe: 0,
                     });
                 }
                 Err(error) => {
@@ -454,7 +632,44 @@ impl ApplicationHandler<Event> for App {
             }
         }
     }
-    fn user_event(&mut self, event_loop: &ActiveEventLoop, _: Event) {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: Event) {
+        if let Event::BarAction(action) = event {
+            match action {
+                session_bar::BarAction::CycleMonitor => {
+                    if let Some(next) = self.remote_ui_state().and_then(|u| u.next_monitor_index())
+                    {
+                        self.switch_monitor(next);
+                    }
+                }
+                session_bar::BarAction::ToggleInput => {
+                    if self.remote_ui_state().is_some_and(|u| u.granted_input) {
+                        self.input_paused = !self.input_paused;
+                        if self.session_bar.is_some() {
+                            let snap = self.build_bar_snapshot(Instant::now());
+                            if let Some(bar) = &self.session_bar {
+                                bar.update(snap);
+                            }
+                        }
+                    }
+                }
+                session_bar::BarAction::SendClipboard => {
+                    #[cfg(windows)]
+                    {
+                        use codedesk_domain::Clipboard;
+                        if self.remote_ui_state().is_some_and(|u| u.granted_clipboard) {
+                            if let Ok(Some(text)) =
+                                codedesk_infra_input::WindowsClipboard.read_text()
+                            {
+                                self.forward_clipboard(text);
+                            }
+                        }
+                    }
+                }
+                session_bar::BarAction::ToggleCollapse => {}
+                session_bar::BarAction::Disconnect => event_loop.exit(),
+            }
+            return;
+        }
         match (&self.source, &mut self.renderer) {
             (Some(src), Some(ActiveRenderer::Wgpu(renderer))) => {
                 let maybe_frame = match src {
@@ -466,6 +681,7 @@ impl ApplicationHandler<Event> for App {
                 let Some(frame) = maybe_frame else {
                     return;
                 };
+                self.pending_wgpu_probe = frame.probe_id;
                 (self.report.frame_width, self.report.frame_height) = frame.size();
                 let upload_started = Instant::now();
                 let result = renderer.upload(&frame);
@@ -499,6 +715,7 @@ impl ApplicationHandler<Event> for App {
                     renderer,
                     displayed,
                     pending_at,
+                    pending_probe,
                     ..
                 }),
             ) => {
@@ -531,6 +748,7 @@ impl ApplicationHandler<Event> for App {
                     .record(open_started.elapsed().as_secs_f64() * 1000.0);
                 *displayed = Some((frame.pool_id, frame.slot, frame.expected_key));
                 *pending_at = Some(frame.captured_at);
+                *pending_probe = frame.probe_id;
                 renderer.window.request_redraw();
             }
             _ => {}
@@ -582,6 +800,37 @@ impl ApplicationHandler<Event> for App {
                         }
                     }
                     return;
+                }
+                if self.options.is_remote_viewer()
+                    && event.state == ElementState::Pressed
+                    && !event.repeat
+                    && self.modifiers.control_key()
+                    && self.modifiers.alt_key()
+                {
+                    match &event.logical_key {
+                        Key::Character(c) if c.eq_ignore_ascii_case("m") => {
+                            if let Some(next) =
+                                self.remote_ui_state().and_then(|u| u.next_monitor_index())
+                            {
+                                self.switch_monitor(next);
+                            }
+                            return;
+                        }
+                        Key::Character(c) if c.eq_ignore_ascii_case("b") => {
+                            if let Some(bar) = &self.session_bar {
+                                bar.toggle_collapse();
+                            }
+                            return;
+                        }
+                        Key::Character(c) if c.len() == 1 => {
+                            let b = c.as_bytes()[0];
+                            if (b'1'..=b'9').contains(&b) {
+                                self.switch_monitor(b - b'0');
+                                return;
+                            }
+                        }
+                        _ => {}
+                    }
                 }
                 if self.options.is_remote_viewer()
                     && self.options.request_input
@@ -726,19 +975,25 @@ impl ApplicationHandler<Event> for App {
                 }
             }
             WindowEvent::RedrawRequested => {
+                let mut presented_probe = 0u16;
                 let draw_result = match &mut self.renderer {
                     Some(ActiveRenderer::Wgpu(renderer)) => {
                         let size = renderer.window.inner_size();
                         if size.width == 0 || size.height == 0 {
                             return;
                         }
-                        renderer.draw()
+                        let res = renderer.draw();
+                        if matches!(res, Ok(Some(_))) {
+                            presented_probe = std::mem::take(&mut self.pending_wgpu_probe);
+                        }
+                        res
                     }
                     #[cfg(windows)]
                     Some(ActiveRenderer::D3d11 {
                         renderer,
                         displayed,
                         pending_at,
+                        pending_probe,
                         ..
                     }) => {
                         let size = renderer.window.inner_size();
@@ -749,19 +1004,26 @@ impl ApplicationHandler<Event> for App {
                         let new_at = pending_at.take();
                         let res = renderer.draw_slot(slot_info, new_at);
                         if res.is_ok() {
-                            if let Some((pool_id, slot, key)) = displayed.as_mut() {
+                            if matches!(res, Ok(Some(_))) {
+                                presented_probe = std::mem::take(pending_probe);
+                            }
+                            if let Some((_, _, key)) = displayed.as_mut() {
                                 *key = 0;
-                                if let Some(VideoBackend::Gpu(src)) = &self.source {
-                                    src.mark_slot_released(*pool_id, *slot);
-                                } else if let Some(VideoBackend::RemoteGpu(src)) = &self.source {
-                                    src.mark_slot_released(*pool_id, *slot);
-                                }
                             }
                             if self.options.verify_render
                                 && self.report.gpu_pattern_verified.is_none()
                             {
                                 if let Some((_, slot, key)) = *displayed {
                                     if let Err(error) = renderer.verify_pattern(slot, key) {
+                                        if let Some((pool_id, slot, _)) = *displayed {
+                                            if let Some(VideoBackend::Gpu(src)) = &self.source {
+                                                src.mark_slot_released(pool_id, slot);
+                                            } else if let Some(VideoBackend::RemoteGpu(src)) =
+                                                &self.source
+                                            {
+                                                src.mark_slot_released(pool_id, slot);
+                                            }
+                                        }
                                         self.report.gpu_pattern_verified = Some(false);
                                         self.fail(event_loop, error);
                                         return;
@@ -776,17 +1038,85 @@ impl ApplicationHandler<Event> for App {
                 };
                 match draw_result {
                     Ok(Some(age)) => {
+                        let presented_at = Instant::now();
                         self.report.frames_submitted += 1;
+                        self.fps_tracker.record_frame(presented_at);
                         self.age_sum += age;
                         self.submit_timing.record(age);
                         self.age_max = self.age_max.max(age);
+                        if presented_probe != 0 {
+                            match &self.source {
+                                Some(VideoBackend::RemoteCpu(s)) => {
+                                    s.record_probe_presented(presented_probe, presented_at);
+                                }
+                                #[cfg(windows)]
+                                Some(VideoBackend::RemoteGpu(s)) => {
+                                    s.record_probe_presented(presented_probe, presented_at);
+                                }
+                                _ => {}
+                            }
+                            if self.options.test_pattern && self.options.measure_latency {
+                                let probe_verified = match &self.renderer {
+                                    Some(ActiveRenderer::Wgpu(renderer)) => {
+                                        renderer.verify_probe_marker(presented_probe).ok()
+                                    }
+                                    #[cfg(windows)]
+                                    Some(ActiveRenderer::D3d11 {
+                                        renderer,
+                                        displayed: Some((_, slot, key)),
+                                        ..
+                                    }) => renderer
+                                        .verify_probe_marker(*slot, *key, presented_probe)
+                                        .ok(),
+                                    _ => None,
+                                };
+                                if let Some(ok) = probe_verified {
+                                    match &self.source {
+                                        Some(VideoBackend::RemoteCpu(s)) => {
+                                            s.record_visual_probe(ok);
+                                        }
+                                        #[cfg(windows)]
+                                        Some(VideoBackend::RemoteGpu(s)) => {
+                                            s.record_visual_probe(ok);
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                        }
+                        #[cfg(windows)]
+                        if let Some(ActiveRenderer::D3d11 {
+                            displayed: Some((pool_id, slot, _)),
+                            ..
+                        }) = &self.renderer
+                        {
+                            // Release the slot back to the decoder only after offscreen checks finish.
+                            if let Some(VideoBackend::Gpu(src)) = &self.source {
+                                src.mark_slot_released(*pool_id, *slot);
+                            } else if let Some(VideoBackend::RemoteGpu(src)) = &self.source {
+                                src.mark_slot_released(*pool_id, *slot);
+                            }
+                        }
                         if self.report.first_frame_after_start_ms.is_none() {
                             self.report.first_frame_after_start_ms = self
                                 .capture_requested
                                 .map(|t| t.elapsed().as_secs_f64() * 1000.0);
                         }
                     }
-                    Ok(None) => {}
+                    Ok(None) => {
+                        #[cfg(windows)]
+                        if let Some(ActiveRenderer::D3d11 {
+                            displayed: Some((pool_id, slot, _)),
+                            ..
+                        }) = &self.renderer
+                        {
+                            if let Some(VideoBackend::Gpu(src)) = &self.source {
+                                src.mark_slot_released(*pool_id, *slot);
+                            } else if let Some(VideoBackend::RemoteGpu(src)) = &self.source {
+                                src.mark_slot_released(*pool_id, *slot);
+                            }
+                        }
+                    }
                     Err(error) => self.fail(event_loop, error),
                 }
             }
@@ -817,24 +1147,13 @@ impl ApplicationHandler<Event> for App {
         }
         if self.source.is_some() && now.duration_since(self.last_title) >= Duration::from_secs(1) {
             self.last_title = now;
-            if let Some(renderer) = &self.renderer {
-                let tag = if matches!(renderer, ActiveRenderer::Wgpu(_)) {
-                    ""
-                } else {
-                    " (GPU D3D11)"
-                };
+            if self.renderer.is_some() {
                 if self.options.is_remote_viewer() {
-                    let secs = self
-                        .capture_active_since
-                        .map(|t| t.elapsed().as_secs_f64())
-                        .unwrap_or(0.0)
-                        .max(0.001);
-                    let fps = self.report.frames_submitted as f64 / secs;
-                    let net_mode = if self.options.relay {
-                        "relay"
-                    } else {
-                        "directo"
-                    };
+                    let ui = self.remote_ui_state().unwrap_or_default();
+                    let snap = self.build_bar_snapshot(now);
+                    if let Some(bar) = &self.session_bar {
+                        bar.update(snap.clone());
+                    }
                     let audio = if self.options.request_audio {
                         " · audio"
                     } else {
@@ -845,11 +1164,28 @@ impl ApplicationHandler<Event> for App {
                     } else {
                         ""
                     };
-                    renderer.window().set_title(&format!(
-                        "CodeDesk — REMOTO{tag} · {}×{} · {:.1} FPS · {net_mode}{audio}{paused} · Esc: cortar",
-                        self.report.frame_width, self.report.frame_height, fps
-                    ));
-                } else {
+                    let mon_tag = if ui.monitors.len() >= 2 {
+                        format!(" · {}", ui.monitor_label())
+                    } else {
+                        String::new()
+                    };
+                    if let Some(renderer) = &self.renderer {
+                        let tag = if matches!(renderer, ActiveRenderer::Wgpu(_)) {
+                            ""
+                        } else {
+                            " (GPU D3D11)"
+                        };
+                        renderer.window().set_title(&format!(
+                            "CodeDesk — REMOTO{tag} · {}{mon_tag}{audio}{paused} · Esc: cortar",
+                            snap.status_text
+                        ));
+                    }
+                } else if let Some(renderer) = &self.renderer {
+                    let tag = if matches!(renderer, ActiveRenderer::Wgpu(_)) {
+                        ""
+                    } else {
+                        " (GPU D3D11)"
+                    };
                     renderer.window().set_title(&format!(
                         "CodeDesk — VISTA LOCAL ACTIVA{tag} · {}×{} · {} cuadros · Espacio: pausar · Esc: terminar",
                         self.report.frame_width, self.report.frame_height, self.report.frames_submitted
@@ -950,6 +1286,7 @@ fn main() {
                 || a == "--host"
                 || a == "--connect"
                 || a == "--connect-file"
+                || a == "--connect-id"
         }) {
             use windows::{
                 Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW},

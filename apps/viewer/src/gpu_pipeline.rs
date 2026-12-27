@@ -47,6 +47,7 @@ pub struct GpuFrameHandle {
     pub slot: usize,
     pub expected_key: u64,
     pub captured_at: Instant,
+    pub probe_id: u16,
 }
 
 #[derive(Clone, Copy)]
@@ -55,6 +56,7 @@ pub(crate) struct SlotMeta {
     pub(crate) slot: usize,
     pub(crate) key: u64,
     pub(crate) captured_at: Instant,
+    pub(crate) probe_id: u16,
 }
 
 pub(crate) struct GpuMailbox {
@@ -139,6 +141,7 @@ impl GpuMailbox {
             slot: meta.slot,
             expected_key: meta.key,
             captured_at: meta.captured_at,
+            probe_id: meta.probe_id,
         })
     }
     pub(crate) fn mark_slot_released(&mut self, pool_id: u64, slot: usize) {
@@ -182,6 +185,9 @@ pub(crate) struct GpuPatternSource {
     pub(crate) size: (u32, u32),
     prev_rect: Option<(u32, u32, u32, u32)>,
     white_box: [u8; 8 * 8 * 4],
+    marker_size: (u32, u32),
+    cyan_marker: Vec<u8>,
+    magenta_marker: Vec<u8>,
     interval: Duration,
     next_deadline: Instant,
     sequence: u64,
@@ -237,16 +243,52 @@ impl GpuPatternSource {
                 clean.ok_or("Respaldo patrón nulo")?,
             )
         };
+        let marker_size = crate::metrics::probe_marker_rect(size.0, size.1);
+        let marker_pixels = (marker_size.0 * marker_size.1) as usize;
+        let cyan_marker = [240u8, 220, 30, 255].repeat(marker_pixels);
+        let magenta_marker = [240u8, 30, 220, 255].repeat(marker_pixels);
         Ok(Self {
             texture,
             clean,
             size,
             prev_rect: None,
             white_box: [255u8; 8 * 8 * 4],
+            marker_size,
+            cyan_marker,
+            magenta_marker,
             interval: Duration::from_secs_f64(1.0 / fps as f64),
             next_deadline: Instant::now(),
             sequence: 0,
         })
+    }
+    pub(crate) fn set_probe_marker(&mut self, context: &ID3D11DeviceContext, probe_id: u16) {
+        if probe_id == 0 {
+            return;
+        }
+        let (mw, mh) = self.marker_size;
+        let data = if probe_id & 1 == 1 {
+            &self.cyan_marker
+        } else {
+            &self.magenta_marker
+        };
+        let dst = D3D11_BOX {
+            left: 0,
+            top: 0,
+            front: 0,
+            right: mw,
+            bottom: mh,
+            back: 1,
+        };
+        unsafe {
+            context.UpdateSubresource(
+                &self.texture,
+                0,
+                Some(&dst),
+                data.as_ptr().cast(),
+                mw * 4,
+                0,
+            );
+        }
     }
     pub(crate) fn next_frame(&mut self, context: &ID3D11DeviceContext) -> (Instant, u64, f64) {
         let now = Instant::now();
@@ -509,6 +551,7 @@ impl GpuPipeline {
                                 slot,
                                 key: 1,
                                 captured_at,
+                                probe_id: 0,
                             },
                         );
                         if wake {

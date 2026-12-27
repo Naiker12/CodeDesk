@@ -19,3 +19,4 @@ tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync"
 
 [dev-dependencies]
 codedesk-infra-audio = { path = "../infra-audio" }
+codedesk-rendezvous = { path = "../../apps/rendezvous" }

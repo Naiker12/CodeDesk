@@ -25,6 +25,7 @@ pub struct ProcessedFrame {
     pub pixels: Pixels,
     pub captured_at: Instant,
     pub sequence: u64,
+    pub probe_id: u16,
 }
 impl ProcessedFrame {
     pub fn size(&self) -> (u32, u32) {
@@ -73,9 +74,9 @@ pub struct Timing {
     max: f64,
     recent: VecDeque<f64>,
 }
-#[derive(Default, serde::Serialize)]
+#[derive(Default, Clone, serde::Serialize)]
 pub struct TimingSummary {
-    samples: u64,
+    pub samples: u64,
     mean_ms: Option<f64>,
     p50_ms: Option<f64>,
     p95_ms: Option<f64>,
@@ -268,12 +269,14 @@ impl Pipeline {
                                     pixels: Pixels::I420(decoded),
                                     captured_at,
                                     sequence,
+                                    probe_id: 0,
                                 }
                             } else {
                                 ProcessedFrame {
                                     pixels: Pixels::Rgba(frame.pixels),
                                     captured_at,
                                     sequence,
+                                    probe_id: 0,
                                 }
                             };
                             if target
@@ -418,6 +421,7 @@ mod tests {
             }),
             captured_at: Instant::now(),
             sequence,
+            probe_id: 0,
         }
     }
     #[test]

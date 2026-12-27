@@ -4,11 +4,18 @@
 //! Minimal self-hostable HTTP/1.1 rendezvous registry mapping 9-digit DeviceId -> iroh EndpointAddr ticket.
 //! Security invariants:
 //! - Never stores or sees OTPs / passwords.
-//! - Registration is protected by a BLAKE3 hash of the host's owner_token so peers cannot hijack active IDs.
+//! - Ed25519-signed, one-use-challenge registration binds IDs to persistent public keys.
+//! - Expiring presence never removes ownership; token hashes authenticate presence deletion only.
 //! - Strict bounds on request size (8 KiB), ticket size (4 KiB), entry count (10_000), and TTL (120 s).
 //! - Deploy behind TLS (e.g., Caddy/Nginx) for Internet use.
 
 use codedesk_domain::DeviceId;
+mod limits;
+mod ownership;
+pub use codedesk_infra_crypto::registration::{
+    ChallengeRequest, SignedRegistration as RegisterRequest,
+};
+use ownership::Ownership;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -27,6 +34,8 @@ pub const MAX_REQUEST_BYTES: usize = 8 * 1024;
 pub const MAX_TICKET_BYTES: usize = 4 * 1024;
 pub const MAX_ENTRIES: usize = 10_000;
 pub const MAX_PRESENCE_IDS: usize = 50;
+pub const MAX_PENDING_CHALLENGES: usize = 4096;
+pub const MAX_PENDING_CHALLENGES_PER_IP: usize = 64;
 pub const DEFAULT_TTL: Duration = Duration::from_secs(120);
 
 #[derive(Deserialize, Serialize)]
@@ -38,12 +47,6 @@ pub struct PresenceResponse {
     pub online: Vec<String>,
 }
 
-#[derive(Deserialize, Serialize)]
-pub struct RegisterRequest {
-    pub id: String,
-    pub ticket: String,
-    pub owner_token: String,
-}
 #[derive(Serialize, Deserialize)]
 pub struct LookupResponse {
     pub id: String,
@@ -57,17 +60,73 @@ struct Entry {
     expires_at: Instant,
 }
 
-#[derive(Default)]
+struct ChallengeEntry {
+    device_id: String,
+    public_key: String,
+    expires_at: Instant,
+    ip: Option<std::net::IpAddr>,
+}
+
 pub struct Registry {
     entries: Mutex<HashMap<String, Entry>>,
     ttl: Duration,
+    owners: Ownership,
+    challenges: Mutex<HashMap<String, ChallengeEntry>>,
 }
 impl Registry {
     pub fn with_ttl(ttl: Duration) -> Self {
         Self {
             entries: Mutex::new(HashMap::new()),
             ttl,
+            owners: Ownership::open(None).expect("in-memory ownership database"),
+            challenges: Mutex::new(HashMap::new()),
         }
+    }
+    pub fn persistent(ttl: Duration, path: &std::path::Path) -> Result<Self, String> {
+        Ok(Self {
+            entries: Mutex::new(HashMap::new()),
+            ttl,
+            owners: Ownership::open(Some(path))?,
+            challenges: Mutex::new(HashMap::new()),
+        })
+    }
+    pub fn challenge(&self, req: &ChallengeRequest) -> Result<String, (u16, &'static str)> {
+        self.challenge_from(req, None)
+    }
+    pub fn challenge_from(
+        &self,
+        req: &ChallengeRequest,
+        ip: Option<std::net::IpAddr>,
+    ) -> Result<String, (u16, &'static str)> {
+        let id = DeviceId::parse(&req.id).map_err(|_| (400, "ID inválido"))?;
+        let now = Instant::now();
+        let mut pending = self.challenges.lock().unwrap_or_else(|p| p.into_inner());
+        pending.retain(|_, entry| entry.expires_at > now);
+        if pending.len() >= MAX_PENDING_CHALLENGES {
+            return Err((503, "Demasiados challenges pendientes"));
+        }
+        if let Some(addr) = ip {
+            let from_ip = pending
+                .values()
+                .filter(|entry| entry.ip == Some(addr))
+                .count();
+            if from_ip >= MAX_PENDING_CHALLENGES_PER_IP {
+                return Err((429, "Demasiados challenges pendientes para esta IP"));
+            }
+        }
+        let mut nonce = [0; 32];
+        getrandom::fill(&mut nonce).map_err(|_| (503, "No se pudo crear challenge"))?;
+        let token: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+        pending.insert(
+            token.clone(),
+            ChallengeEntry {
+                device_id: id.as_str().into(),
+                public_key: req.public_key.to_string(),
+                expires_at: now + Duration::from_secs(30),
+                ip,
+            },
+        );
+        Ok(token)
     }
     fn hash_token(token: &str) -> [u8; 32] {
         *blake3::hash(token.as_bytes()).as_bytes()
@@ -83,18 +142,35 @@ impl Registry {
         }
         let parsed: serde_json::Value =
             serde_json::from_str(&req.ticket).map_err(|_| (400, "Ticket JSON inválido"))?;
-        if !parsed.is_object() {
-            return Err((400, "El ticket debe ser un objeto JSON"));
+        let ticket_key = parsed
+            .get("id")
+            .and_then(|v| v.as_str())
+            .and_then(|v| v.parse::<iroh_base::PublicKey>().ok())
+            .ok_or((400, "Identidad de ticket inválida"))?;
+        if ticket_key != req.public_key {
+            return Err((403, "El ticket no corresponde a la clave firmante"));
+        }
+        req.verify()
+            .map_err(|_| (403, "Firma de registro inválida"))?;
+        let challenge = self
+            .challenges
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&req.challenge)
+            .ok_or((403, "Challenge ausente, usado o caducado"))?;
+        if challenge.device_id != device_id.as_str()
+            || challenge.public_key != req.public_key.to_string()
+            || challenge.expires_at <= Instant::now()
+        {
+            return Err((403, "Challenge no corresponde al registro"));
         }
         let now = Instant::now();
         let token_hash = Self::hash_token(&req.owner_token);
+        self.owners
+            .claim(device_id.as_str(), &req.public_key.to_string(), &token_hash)?;
         let mut map = self.entries.lock().unwrap_or_else(|p| p.into_inner());
         map.retain(|_, v| v.expires_at > now);
-        if let Some(existing) = map.get(device_id.as_str()) {
-            if !bool::from(existing.token_hash.ct_eq(&token_hash)) {
-                return Err((409, "Este ID ya está registrado por otro equipo"));
-            }
-        } else if map.len() >= MAX_ENTRIES {
+        if !map.contains_key(device_id.as_str()) && map.len() >= MAX_ENTRIES {
             return Err((503, "Registro lleno"));
         }
         map.insert(
@@ -166,19 +242,36 @@ pub async fn serve(bind_addr: SocketAddr, registry: Arc<Registry>) -> Result<(),
 }
 
 pub async fn serve_listener(listener: TcpListener, registry: Arc<Registry>) -> Result<(), String> {
+    let limits = Arc::new(limits::Limits::default());
     loop {
-        let (stream, _) = listener
+        let (stream, peer) = listener
             .accept()
             .await
             .map_err(|e| format!("Error aceptando conexión: {e}"))?;
         let reg = registry.clone();
+        let Ok(permit) = limits.admit(peer.ip()) else {
+            // Reject without spawning a task or spending time writing to an untrusted socket.
+            drop(stream);
+            continue;
+        };
+        let limits = limits.clone();
         tokio::spawn(async move {
-            let _ = timeout(Duration::from_secs(5), handle_conn(stream, reg)).await;
+            let _permit = permit;
+            let _ = timeout(
+                Duration::from_secs(5),
+                handle_conn(stream, reg, limits, peer.ip()),
+            )
+            .await;
         });
     }
 }
 
-async fn handle_conn(mut stream: TcpStream, registry: Arc<Registry>) -> Result<(), ()> {
+async fn handle_conn(
+    mut stream: TcpStream,
+    registry: Arc<Registry>,
+    limits: Arc<limits::Limits>,
+    ip: std::net::IpAddr,
+) -> Result<(), ()> {
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
     let header_end = loop {
@@ -207,11 +300,29 @@ async fn handle_conn(mut stream: TcpStream, registry: Arc<Registry>) -> Result<(
     let method = parts.next().unwrap_or("").to_owned();
     let path = parts.next().unwrap_or("").to_owned();
     let mut content_length = 0usize;
+    let mut has_content_length = false;
     let mut auth_token = String::new();
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
             if k.eq_ignore_ascii_case("content-length") {
+                if has_content_length
+                    || v.trim().is_empty()
+                    || !v.trim().bytes().all(|b| b.is_ascii_digit())
+                {
+                    write_response(&mut stream, 400, r#"{"error":"Content-Length inválido"}"#)
+                        .await;
+                    return Ok(());
+                }
+                has_content_length = true;
                 content_length = v.trim().parse::<usize>().unwrap_or(usize::MAX);
+            } else if k.eq_ignore_ascii_case("transfer-encoding") {
+                write_response(
+                    &mut stream,
+                    400,
+                    r#"{"error":"Transfer-Encoding no admitido"}"#,
+                )
+                .await;
+                return Ok(());
             } else if k.eq_ignore_ascii_case("x-owner-token") {
                 auth_token = v.trim().to_owned();
             }
@@ -232,9 +343,41 @@ async fn handle_conn(mut stream: TcpStream, registry: Arc<Registry>) -> Result<(
         }
         buf.extend_from_slice(&chunk[..n]);
     }
-    let body = &buf[header_end..(header_end + content_length).min(buf.len())];
+    if buf.len() != header_end + content_length {
+        write_response(
+            &mut stream,
+            400,
+            r#"{"error":"Cuerpo incompleto o datos adicionales"}"#,
+        )
+        .await;
+        return Ok(());
+    }
+    let body = &buf[header_end..];
 
     match (method.as_str(), path.as_str()) {
+        ("POST", "/v2/challenge") => {
+            let result = serde_json::from_slice::<ChallengeRequest>(body)
+                .map_err(|_| (400, "JSON inválido"))
+                .and_then(|req| registry.challenge_from(&req, Some(ip)));
+            match result {
+                Ok(challenge) => {
+                    write_response(
+                        &mut stream,
+                        200,
+                        &serde_json::json!({"challenge": challenge}).to_string(),
+                    )
+                    .await
+                }
+                Err((code, msg)) => {
+                    write_response(
+                        &mut stream,
+                        code,
+                        &serde_json::json!({"error": msg}).to_string(),
+                    )
+                    .await
+                }
+            }
+        }
         ("GET", "/health") => write_response(&mut stream, 200, r#"{"ok":true}"#).await,
         ("POST", "/v1/register") => {
             let Ok(req) = serde_json::from_slice::<RegisterRequest>(body) else {
@@ -256,6 +399,15 @@ async fn handle_conn(mut stream: TcpStream, registry: Arc<Registry>) -> Result<(
                 write_response(&mut stream, 400, r#"{"error":"JSON inválido"}"#).await;
                 return Ok(());
             };
+            if !limits.charge(ip, req.ids.len().max(1) as u32) {
+                write_response(
+                    &mut stream,
+                    429,
+                    r#"{"error":"Límite de consultas de presencia"}"#,
+                )
+                .await;
+                return Ok(());
+            }
             match registry.presence(&req.ids) {
                 Ok(online) => {
                     let json =
@@ -301,6 +453,7 @@ async fn write_response(stream: &mut TcpStream, status: u16, json: &str) {
         404 => "Not Found",
         409 => "Conflict",
         413 => "Payload Too Large",
+        429 => "Too Many Requests",
         503 => "Service Unavailable",
         _ => "Error",
     };
@@ -315,6 +468,118 @@ async fn write_response(stream: &mut TcpStream, status: u16, json: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use iroh_base::SecretKey;
+
+    fn signed(reg: &Registry, id: &str, key: &SecretKey) -> RegisterRequest {
+        let challenge = reg
+            .challenge(&ChallengeRequest {
+                id: id.into(),
+                public_key: key.public(),
+            })
+            .unwrap();
+        RegisterRequest::sign(
+            id.into(),
+            serde_json::json!({"id": key.public()}).to_string(),
+            "stable-owner-token-test-12345".into(),
+            challenge,
+            key,
+        )
+    }
+
+    #[test]
+    fn verifies_signature_ticket_and_single_use_challenge() {
+        let reg = Registry::with_ttl(Duration::from_secs(120));
+        let key = SecretKey::from_bytes(&[7; 32]);
+        let req = signed(&reg, "123456789", &key);
+        let mut tampered = req.clone();
+        tampered.ticket = serde_json::json!({"id": key.public(), "extra": "tampered"}).to_string();
+        assert_eq!(reg.register(&tampered).unwrap_err().0, 403);
+        let mut bad_token = req.clone();
+        bad_token.owner_token.push('x');
+        assert_eq!(reg.register(&bad_token).unwrap_err().0, 403);
+        let mut bad_id = req.clone();
+        bad_id.id = "987654321".into();
+        assert_eq!(reg.register(&bad_id).unwrap_err().0, 403);
+        assert!(reg.register(&req).is_ok());
+        assert_eq!(reg.register(&req).unwrap_err().0, 403, "replay must fail");
+        let other = SecretKey::from_bytes(&[8; 32]);
+        let mismatch = RegisterRequest::sign(
+            "123456789".into(),
+            req.ticket.clone(),
+            req.owner_token.clone(),
+            reg.challenge(&ChallengeRequest {
+                id: "123456789".into(),
+                public_key: other.public(),
+            })
+            .unwrap(),
+            &other,
+        );
+        assert_eq!(reg.register(&mismatch).unwrap_err().0, 403);
+        let expired = signed(&reg, "987654321", &key);
+        reg.challenges
+            .lock()
+            .unwrap()
+            .get_mut(&expired.challenge)
+            .unwrap()
+            .expires_at = Instant::now() - Duration::from_secs(1);
+        assert_eq!(reg.register(&expired).unwrap_err().0, 403);
+        assert_eq!(
+            reg.unregister("123456789", "wrong-token").unwrap_err().0,
+            403
+        );
+    }
+
+    #[test]
+    fn ownership_survives_expiry_deletion_and_database_restart() {
+        let root = std::env::temp_dir().join(format!(
+            "codedesk-registry-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("ownership.sqlite");
+        let key = SecretKey::from_bytes(&[1; 32]);
+        let other = SecretKey::from_bytes(&[2; 32]);
+        {
+            let reg = Registry::persistent(Duration::from_millis(30), &path).unwrap();
+            reg.register(&signed(&reg, "123456789", &key)).unwrap();
+            std::thread::sleep(Duration::from_millis(40));
+            assert!(reg.lookup("123456789").is_err());
+            assert_eq!(
+                reg.register(&signed(&reg, "123456789", &other))
+                    .unwrap_err()
+                    .0,
+                409
+            );
+            reg.register(&signed(&reg, "123456789", &key)).unwrap();
+            reg.unregister("123456789", "stable-owner-token-test-12345")
+                .unwrap();
+            assert_eq!(
+                reg.register(&signed(&reg, "123456789", &other))
+                    .unwrap_err()
+                    .0,
+                409
+            );
+        }
+        {
+            let reg = Registry::persistent(Duration::from_secs(120), &path).unwrap();
+            assert_eq!(
+                reg.register(&signed(&reg, "123456789", &other))
+                    .unwrap_err()
+                    .0,
+                409
+            );
+            reg.register(&signed(&reg, "123456789", &key)).unwrap();
+            assert_eq!(
+                reg.presence(&["123456789".into()]).unwrap(),
+                vec!["123456789"]
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     async fn http_call(addr: SocketAddr, req: String) -> (u16, String) {
         let mut s = TcpStream::connect(addr).await.unwrap();
@@ -322,102 +587,66 @@ mod tests {
         let mut out = String::new();
         s.read_to_string(&mut out).await.unwrap();
         let (head, body) = out.split_once("\r\n\r\n").unwrap();
-        let status: u16 = head.split_whitespace().nth(1).unwrap().parse().unwrap();
-        (status, body.to_owned())
+        (
+            head.split_whitespace().nth(1).unwrap().parse().unwrap(),
+            body.into(),
+        )
     }
-
     #[tokio::test]
-    async fn register_lookup_prevent_hijack_and_expire() {
-        let reg = Arc::new(Registry::with_ttl(Duration::from_millis(250)));
+    async fn http_rejects_unsigned_registration_and_bounds_presence_scanning() {
+        let reg = Arc::new(Registry::with_ttl(Duration::from_secs(120)));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(serve_listener(listener, reg));
-
-        let (code, _) = http_call(
-            addr,
-            "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n".into(),
-        )
-        .await;
-        assert_eq!(code, 200);
-
-        let body = serde_json::to_string(&RegisterRequest {
-            id: "482917305".into(),
-            ticket: r#"{"id":"abc"}"#.into(),
-            owner_token: "host-secret-token-12345".into(),
-        })
-        .unwrap();
-        let req = format!(
-            "POST /v1/register HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len()
-        );
-        assert_eq!(http_call(addr, req).await.0, 200);
-
-        // Lookup succeeds
-        let (code, resp) = http_call(
-            addr,
-            "GET /v1/lookup/482917305 HTTP/1.1\r\nHost: localhost\r\n\r\n".into(),
-        )
-        .await;
-        assert_eq!(code, 200);
-        let parsed: LookupResponse = serde_json::from_str(&resp).unwrap();
-        assert_eq!(parsed.ticket, r#"{"id":"abc"}"#);
-
-        // Another host cannot hijack the active ID
-        let hijack = serde_json::to_string(&RegisterRequest {
-            id: "482917305".into(),
-            ticket: r#"{"id":"evil"}"#.into(),
-            owner_token: "evil-secret-token-99999".into(),
-        })
-        .unwrap();
-        let hreq = format!(
-            "POST /v1/register HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{hijack}",
-            hijack.len()
-        );
-        assert_eq!(http_call(addr, hreq).await.0, 409);
-
-        // Presence returns only active IDs (never tickets) and bounds batch size.
-        let p_body = serde_json::to_string(&PresenceRequest {
-            ids: vec!["482917305".into(), "731204556".into()],
-        })
-        .unwrap();
-        let p_req = format!(
-            "POST /v1/presence HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{p_body}",
-            p_body.len()
-        );
-        let (p_code, p_resp) = http_call(addr, p_req).await;
-        assert_eq!(p_code, 200);
-        let p_parsed: PresenceResponse = serde_json::from_str(&p_resp).unwrap();
-        assert_eq!(p_parsed.online, vec!["482917305"]);
-        assert!(!p_resp.contains("ticket"));
-
-        let too_many = serde_json::to_string(&PresenceRequest {
-            ids: (0..=MAX_PRESENCE_IDS)
-                .map(|i| format!("{:09}", i + 1))
-                .collect(),
-        })
-        .unwrap();
-        let tm_req = format!(
-            "POST /v1/presence HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{too_many}",
-            too_many.len()
-        );
-        assert_eq!(http_call(addr, tm_req).await.0, 400);
-
-        // Wrong token cannot delete
-        let del_bad = "DELETE /v1/register/482917305 HTTP/1.1\r\nHost: localhost\r\nX-Owner-Token: evil-secret-token-99999\r\n\r\n";
-        assert_eq!(http_call(addr, del_bad.into()).await.0, 403);
-
-        // Expiry cleans up entry
-        tokio::time::sleep(Duration::from_millis(300)).await;
         assert_eq!(
             http_call(
                 addr,
-                "GET /v1/lookup/482917305 HTTP/1.1\r\nHost: localhost\r\n\r\n".into()
+                "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n".into()
             )
             .await
             .0,
-            404
+            200
         );
-
+        let unsigned = r#"{"id":"123456789","ticket":"{}","owner_token":"old-unsigned-token"}"#;
+        assert_eq!(
+            http_call(
+                addr,
+                format!(
+                    "POST /v1/register HTTP/1.1\r\nContent-Length: {}\r\n\r\n{unsigned}",
+                    unsigned.len()
+                )
+            )
+            .await
+            .0,
+            400
+        );
+        let body =
+            serde_json::json!({"ids": (1..=50).map(|n| format!("{n:09}")).collect::<Vec<_>>()})
+                .to_string();
+        let query = format!(
+            "POST /v1/presence HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        assert_eq!(http_call(addr, query.clone()).await.0, 200);
+        assert_eq!(http_call(addr, query.clone()).await.0, 200);
+        assert_eq!(http_call(addr, query).await.0, 429);
         server.abort();
+    }
+
+    #[test]
+    fn limits_pending_challenges_per_ip_without_blocking_other_ips() {
+        let reg = Registry::with_ttl(Duration::from_secs(120));
+        let key = SecretKey::from_bytes(&[9; 32]);
+        let ip_a: std::net::IpAddr = "203.0.113.10".parse().unwrap();
+        let ip_b: std::net::IpAddr = "203.0.113.20".parse().unwrap();
+        let req = ChallengeRequest {
+            id: "123456789".into(),
+            public_key: key.public(),
+        };
+        for _ in 0..MAX_PENDING_CHALLENGES_PER_IP {
+            assert!(reg.challenge_from(&req, Some(ip_a)).is_ok());
+        }
+        assert_eq!(reg.challenge_from(&req, Some(ip_a)).unwrap_err().0, 429);
+        assert!(reg.challenge_from(&req, Some(ip_b)).is_ok());
     }
 }

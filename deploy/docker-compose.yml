@@ -11,6 +11,9 @@ services:
       - ALL
     expose:
       - "21116"
+    command: ["--state", "/data/ownership.sqlite"]
+    volumes:
+      - rendezvous_data:/data
     healthcheck:
       test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/21116'"]
       interval: 15s
@@ -33,5 +36,6 @@ services:
       - caddy_config:/config
 
 volumes:
+  rendezvous_data:
   caddy_data:
   caddy_config:

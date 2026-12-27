@@ -2,18 +2,24 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { useEffect, useState } from 'react';
-import { ArrowUpRight, Monitor, Radio, ShieldCheck, Square } from 'lucide-react';
+import { Monitor, Radio, ShieldCheck, Square } from 'lucide-react';
 import { Button } from '../../shared/ui/button';
 import { Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList } from '../../shared/ui/combobox';
 import { Dialog } from '../../shared/ui/dialog';
 import { useStore } from '../../shared/lib/store';
 import { generateOtp, p2pClient, requireDesktopMessage, type MonitorDto } from '../../shared/ipc/client';
+import {
+  useP2pSession,
+  startP2pHost,
+  connectP2pPeer,
+  stopP2pSession,
+  receptionLabel,
+} from '../../shared/lib/p2p-session';
 import './local-preview.css';
 
 const CODEC_OPTIONS = [
-  { value: 'raw', label: 'Vista directa' },
-  { value: 'h264', label: 'H.264 · software' },
   { value: 'h264-hw', label: 'H.264 · hardware' },
+  { value: 'h264', label: 'H.264 · software' },
 ] as const;
 
 type CodecOption = (typeof CODEC_OPTIONS)[number];
@@ -21,12 +27,11 @@ type CodecOption = (typeof CODEC_OPTIONS)[number];
 export default function LocalPreview() {
   const localId = useStore(s => s.localId);
   const savedServer = useStore(s => s.server);
-  const [instructions, setInstructions] = useState(false);
   const [p2pOpen, setP2pOpen] = useState(false);
   const [p2pTab, setP2pTab] = useState<'host' | 'viewer'>('host');
   const [rendezvousUrl, setRendezvousUrl] = useState(savedServer || 'http://127.0.0.1:21116');
   const [urlDirty, setUrlDirty] = useState(false);
-  const [hostOtp, setHostOtp] = useState(() => generateOtp());
+  const { hostOtp, setHostOtp, status: nativeStatus, pending } = useP2pSession();
   const [allowInput, setAllowInput] = useState(false);
   const [allowClipboard, setAllowClipboard] = useState(false);
   const [allowFiles, setAllowFiles] = useState(false);
@@ -43,12 +48,11 @@ export default function LocalPreview() {
   const [requestAudio, setRequestAudio] = useState(false);
   const [sendFile, setSendFile] = useState('');
   const [p2pStatus, setP2pStatus] = useState('');
-  const [p2pRunning, setP2pRunning] = useState(false);
+  const p2pRunning = nativeStatus.running;
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState('');
-  const [codec, setCodec] = useState<CodecOption['value']>('raw');
+  const [codec, setCodec] = useState<CodecOption['value']>('h264-hw');
   const selectedCodec = CODEC_OPTIONS.find(option => option.value === codec) ?? CODEC_OPTIONS[0];
-  const p2pCodec = codec === 'raw' ? 'h264-hw' : codec;
+  const p2pCodec = codec;
 
   useEffect(() => {
     if (!urlDirty && savedServer) setRendezvousUrl(savedServer);
@@ -64,48 +68,6 @@ export default function LocalPreview() {
       .catch(() => {});
   }, [p2pOpen]);
 
-  useEffect(() => {
-    if (!p2pRunning || !p2pClient.isAvailable()) return;
-    let active = true;
-    const timer = setInterval(() => {
-      void p2pClient
-        .getStatus()
-        .then(status => {
-          if (!active || status.running) return;
-          setP2pRunning(false);
-          if (status.lastError) {
-            setP2pStatus(`Proceso P2P finalizado: ${status.lastError}`);
-          } else if (status.exitCode && status.exitCode !== 0) {
-            setP2pStatus(`Proceso P2P finalizado (código ${status.exitCode}).`);
-          } else {
-            setP2pStatus('Proceso P2P finalizado.');
-          }
-        })
-        .catch(() => {});
-    }, 1500);
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
-  }, [p2pRunning]);
-
-  async function launch() {
-    if (!p2pClient.isAvailable()) {
-      setInstructions(true);
-      return;
-    }
-    setBusy(true);
-    setMessage('');
-    try {
-      await p2pClient.openLocalViewer(codec);
-      setMessage('Viewer abierto. Pulsa Espacio allí para iniciar o pausar; Esc para terminar.');
-    } catch (error) {
-      setMessage(String(error));
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function startHost() {
     if (!p2pClient.isAvailable()) {
       setP2pStatus(requireDesktopMessage());
@@ -114,7 +76,7 @@ export default function LocalPreview() {
     setBusy(true);
     setP2pStatus('');
     try {
-      await p2pClient.startHost({
+      await startP2pHost({
         codec: p2pCodec,
         deviceId: localId,
         rendezvousUrl,
@@ -127,8 +89,7 @@ export default function LocalPreview() {
         monitor,
         relay,
       });
-      setP2pRunning(true);
-      setP2pStatus(`Host iniciado con ID ${localId} (${p2pCodec}). Comparte la OTP solo con quien confíes.`);
+      setP2pStatus(`Proceso host iniciado con ID ${localId}. Esperando confirmación del registro.`);
     } catch (error) {
       setP2pStatus(String(error));
     } finally {
@@ -144,7 +105,7 @@ export default function LocalPreview() {
     setBusy(true);
     setP2pStatus('');
     try {
-      await p2pClient.connectPeer({
+      await connectP2pPeer({
         codec: p2pCodec,
         remoteId,
         rendezvousUrl,
@@ -156,7 +117,6 @@ export default function LocalPreview() {
         sendFile: requestFiles && sendFile.trim() ? sendFile.trim() : null,
         relay,
       });
-      setP2pRunning(true);
       setP2pStatus('Conectando por iroh + SPAKE2… Pulsa Esc en el viewer para cortar.');
     } catch (error) {
       setP2pStatus(String(error));
@@ -169,8 +129,7 @@ export default function LocalPreview() {
     if (!p2pClient.isAvailable()) return;
     setBusy(true);
     try {
-      await p2pClient.stop();
-      setP2pRunning(false);
+      await stopP2pSession();
       setP2pStatus('Sesión P2P detenida.');
     } catch (error) {
       setP2pStatus(String(error));
@@ -180,19 +139,14 @@ export default function LocalPreview() {
   }
 
   return (
-    <section className="local-preview" aria-label="Vista local de pantalla">
+    <section className="local-preview" aria-label="Configuración P2P nativa">
       <span className="local-preview-icon">
         <Monitor size={23} />
       </span>
       <div className="local-preview-copy">
-        <span className="field-eyebrow">CAPTURA NATIVA Y P2P</span>
-        <h2>Tu pantalla, en una ventana nativa.</h2>
-        <p>Inicia la captura de Windows o abre una sesión P2P cifrada. Tú decides cuándo empieza y termina.</p>
-        {message && (
-          <p className="local-preview-message" role="status">
-            {message}
-          </p>
-        )}
+        <span className="field-eyebrow">SESIÓN P2P NATIVA</span>
+        <h2>Comparte o conéctate en una ventana nativa.</h2>
+        <p>Elige el códec H.264 y configura permisos, monitor o relay antes de iniciar.</p>
       </div>
       <div className="local-codec-combobox">
         <Combobox
@@ -206,7 +160,7 @@ export default function LocalPreview() {
           isItemEqualToValue={(a: CodecOption, b: CodecOption) => a.value === b.value}
           autoHighlight
         >
-          <ComboboxInput aria-label="Códec de vista local" placeholder="Seleccionar códec…" />
+          <ComboboxInput aria-label="Códec P2P" placeholder="Seleccionar códec…" />
           <ComboboxContent align="end">
             <ComboboxEmpty>Sin códecs coincidentes.</ComboboxEmpty>
             <ComboboxList>
@@ -222,32 +176,9 @@ export default function LocalPreview() {
       <div className="local-preview-actions">
         <Button variant="outline" onClick={() => setP2pOpen(true)} disabled={busy}>
           <Radio size={15} />
-          P2P
-        </Button>
-        <Button variant="outline" onClick={() => void launch()} disabled={busy}>
-          Probar vista local
-          <ArrowUpRight size={15} />
+          Configurar P2P
         </Button>
       </div>
-
-      <Dialog
-        open={instructions}
-        onOpenChange={setInstructions}
-        title="La vista local necesita el escritorio."
-        description="La captura se ejecuta en una ventana nativa de CodeDesk para Windows."
-      >
-        <p className="muted">Desde la carpeta del proyecto, inicia la aplicación:</p>
-        <pre className="local-preview-command">npm run desktop</pre>
-        <p className="muted">También puedes abrir solo el viewer con:</p>
-        <pre className="local-preview-command">npm run viewer</pre>
-        <p className="muted">Para usar aceleración H.264 por hardware (D3D11 zero-copy):</p>
-        <pre className="local-preview-command">npm run viewer -- --codec h264-hw</pre>
-        <div className="info-banner">
-          <ShieldCheck size={20} />
-          <p>Pulsa Espacio en el viewer para iniciar o pausar la captura. Esc la termina.</p>
-        </div>
-        <Button onClick={() => setInstructions(false)}>Entendido</Button>
-      </Dialog>
 
       <Dialog
         open={p2pOpen}
@@ -292,8 +223,8 @@ export default function LocalPreview() {
               <label>
                 OTP temporal (un solo uso)
                 <div className="p2p-inline">
-                  <input value={hostOtp} onChange={e => setHostOtp(e.target.value)} maxLength={64} />
-                  <Button variant="outline" size="sm" onClick={() => setHostOtp(generateOtp())}>
+                  <input aria-label="OTP del host" value={hostOtp} onChange={e => setHostOtp(e.target.value)} maxLength={64} disabled={p2pRunning || pending} />
+                  <Button variant="outline" size="sm" onClick={() => setHostOtp(generateOtp())} disabled={p2pRunning || pending}>
                     Renovar
                   </Button>
                 </div>
@@ -465,9 +396,9 @@ export default function LocalPreview() {
             <input type="checkbox" checked={relay} onChange={e => setRelay(e.target.checked)} />
             Usar relay cifrado iroh (redes distintas)
           </label>
-          {p2pStatus && (
+          {(p2pStatus || nativeStatus.role === 'host') && (
             <p className="local-preview-message" role="status">
-              {p2pStatus}
+              {nativeStatus.lastError ?? (nativeStatus.role === 'host' ? receptionLabel(nativeStatus) : p2pStatus)}
             </p>
           )}
           <div className="info-banner">
@@ -479,18 +410,18 @@ export default function LocalPreview() {
             </p>
           </div>
           <div className="dialog-actions">
-            <Button variant="outline" onClick={() => void stopP2p()} disabled={busy}>
+            <Button variant="outline" onClick={() => void stopP2p()} disabled={busy || pending}>
               <Square size={14} />
               Detener
             </Button>
             {p2pTab === 'host' ? (
-              <Button onClick={() => void startHost()} disabled={busy}>
+              <Button onClick={() => void startHost()} disabled={busy || pending || p2pRunning}>
                 Iniciar host
               </Button>
             ) : (
               <Button
                 onClick={() => void connectPeer()}
-                disabled={busy || remoteId.length !== 9 || viewerOtp.trim().length < 6}
+                disabled={busy || pending || p2pRunning || remoteId.length !== 9 || viewerOtp.trim().length < 6}
               >
                 Conectar P2P
               </Button>

@@ -649,7 +649,16 @@ dependencies = [
 name = "codedesk-agent"
 version = "0.1.0"
 dependencies = [
+ "blake3",
+ "codedesk-application",
  "codedesk-domain",
+ "codedesk-infra-crypto",
+ "getrandom 0.4.4",
+ "hmac",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
  "windows 0.62.2",
 ]
 
@@ -668,6 +677,7 @@ dependencies = [
  "codedesk-domain",
  "codedesk-infra-storage",
  "serde",
+ "serde_json",
  "tauri",
  "tauri-build",
  "windows 0.62.2",
@@ -714,6 +724,8 @@ dependencies = [
  "blake3",
  "getrandom 0.4.4",
  "hmac",
+ "iroh-base",
+ "serde",
  "sha2 0.10.9",
  "spake2",
  "subtle",
@@ -746,6 +758,7 @@ dependencies = [
  "codedesk-infra-crypto",
  "codedesk-infra-files",
  "codedesk-protocol",
+ "codedesk-rendezvous",
  "iroh",
  "reqwest",
  "rustls",
@@ -772,6 +785,10 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "codedesk-domain",
+ "codedesk-infra-crypto",
+ "getrandom 0.4.4",
+ "iroh-base",
+ "rusqlite",
  "serde",
  "serde_json",
  "subtle",

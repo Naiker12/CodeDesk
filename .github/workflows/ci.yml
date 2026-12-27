@@ -21,7 +21,9 @@ jobs:
       - run: cargo check -p codedesk-infra-audio --no-default-features --features opus
       - run: cargo fmt --all --check
       - run: cargo check -p codedesk-viewer -p codedesk-desktop
-      - run: cargo build -p codedesk-viewer
+      - run: cargo build -p codedesk-viewer -p codedesk-rendezvous
+      - name: Host reception lifecycle (synthetic frames and loopback only)
+        run: node scripts/test-sprint1.mjs --wait-seconds 5
       - name: Native GPU smoke test (synthetic frames only)
         run: .\target\debug\codedesk-viewer.exe --test-pattern --verify-render --duration-seconds 5 --report native-gpu-report.json
       - name: H264 encode decode GPU smoke test

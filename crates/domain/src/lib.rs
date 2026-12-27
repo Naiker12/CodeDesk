@@ -77,6 +77,7 @@ pub enum Action {
 #[derive(Debug, PartialEq, Eq)]
 pub enum DomainError {
     InvalidDeviceId,
+    InvalidPeerIdentity,
     SelfConnection,
     InvalidTransition,
     PermissionDenied,
@@ -85,6 +86,7 @@ impl fmt::Display for DomainError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::InvalidDeviceId => "El ID debe contener 9 dígitos y ser distinto de cero.",
+            Self::InvalidPeerIdentity => "Identidad autenticada inválida.",
             Self::SelfConnection => "Elige otro equipo: este es tu propio ID.",
             Self::InvalidTransition => "La sesión no permite esta operación.",
             Self::PermissionDenied => "La sesión no tiene permiso para esta acción.",
@@ -95,13 +97,40 @@ impl std::error::Error for DomainError {}
 
 #[derive(Debug)]
 pub struct Session {
-    pub peer: DeviceId,
+    pub peer: SessionPeer,
     state: SessionState,
     requested: Permissions,
     granted: Permissions,
     paused: bool,
 }
+#[derive(Debug, PartialEq, Eq)]
+pub enum SessionPeer {
+    Device(DeviceId),
+    AuthenticatedEndpoint(String),
+}
 impl Session {
+    /// Uses the full transport-authenticated endpoint identity, never a display ID or hash.
+    pub fn request_authenticated(
+        local: &str,
+        peer: &str,
+        requested: Permissions,
+    ) -> Result<Self, DomainError> {
+        for key in [local, peer] {
+            if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(DomainError::InvalidPeerIdentity);
+            }
+        }
+        if local.eq_ignore_ascii_case(peer) {
+            return Err(DomainError::SelfConnection);
+        }
+        Ok(Self {
+            peer: SessionPeer::AuthenticatedEndpoint(peer.to_ascii_lowercase()),
+            state: SessionState::Requesting,
+            requested,
+            granted: Permissions::default(),
+            paused: false,
+        })
+    }
     pub fn request(
         local: &DeviceId,
         peer: DeviceId,
@@ -111,7 +140,7 @@ impl Session {
             return Err(DomainError::SelfConnection);
         }
         Ok(Self {
-            peer,
+            peer: SessionPeer::Device(peer),
             state: SessionState::Requesting,
             requested,
             granted: Permissions::default(),
@@ -292,6 +321,22 @@ mod tests {
             "482 917 305"
         );
     }
+    #[test]
+    fn endpoint_sessions_keep_full_real_identity_and_reject_self_or_invalid_keys() {
+        let local = "1".repeat(64);
+        let remote = "2".repeat(64);
+        let session = Session::request_authenticated(&local, &remote, Permissions::VIEW).unwrap();
+        assert_eq!(session.peer, SessionPeer::AuthenticatedEndpoint(remote));
+        assert_eq!(
+            Session::request_authenticated(&local, &local, Permissions::VIEW).unwrap_err(),
+            DomainError::SelfConnection
+        );
+        assert_eq!(
+            Session::request_authenticated(&local, "123456789", Permissions::VIEW).unwrap_err(),
+            DomainError::InvalidPeerIdentity
+        );
+    }
+
     #[test]
     fn self_connection_is_rejected() {
         let id = DeviceId::parse("482917305").unwrap();

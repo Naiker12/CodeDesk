@@ -62,21 +62,18 @@ test('first-run onboarding intro supports Skip, navigation, persistence, and rep
   await expect(replayed).not.toBeVisible();
 });
 
-test('browser explains how to start native capture without requesting browser screen access', async ({ page }) => {
+test('codec selector switches P2P codecs and local preview button is removed', async ({ page }) => {
   await page.goto('/');
-  const codecInput = page.getByRole('combobox', { name: 'Códec de vista local' });
-  await codecInput.click();
-  await page.getByRole('option', { name: 'H.264 · hardware' }).click();
+  await expect(page.getByRole('button', { name: 'Probar vista local' })).toHaveCount(0);
+  const codecInput = page.getByRole('combobox', { name: 'Códec P2P' });
   await expect(codecInput).toHaveValue('H.264 · hardware');
   await codecInput.click();
   await codecInput.fill('soft');
   await page.getByRole('option', { name: 'H.264 · software' }).click();
   await expect(codecInput).toHaveValue('H.264 · software');
-  await page.getByRole('button', { name: 'Probar vista local' }).click();
-  await expect(page.getByRole('dialog')).toContainText('La vista local necesita el escritorio.');
-  await expect(page.getByRole('dialog')).toContainText('npm run desktop');
-  await expect(page.getByRole('dialog')).toContainText('npm run viewer -- --codec h264-hw');
-  await page.getByRole('button', { name: 'Entendido', exact: true }).click();
+  await page.getByRole('button', { name: 'Configurar P2P', exact: true }).click();
+  await expect(page.getByRole('dialog')).toContainText('Códec P2P: h264.');
+  await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).not.toBeVisible();
 });
 

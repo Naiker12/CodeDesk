@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 mod local_viewer;
+mod notifications;
+mod p2p_status;
 mod storage;
 use codedesk_infra_storage::Storage;
 use tauri::Manager;
@@ -17,9 +19,16 @@ fn main() {
             std::fs::create_dir_all(&data_dir)
                 .map_err(|e| format!("No se pudo crear carpeta de datos: {e}"))?;
             let db = Storage::open(&data_dir.join("codedesk.sqlite"))?;
+            let windows_notifications = db
+                .get_setting("windows_notifications")
+                .ok()
+                .flatten()
+                .as_deref()
+                != Some("false");
             app.manage(storage::LocalStorage::new(db));
-            app.manage(local_viewer::ViewerProcess::with_key_file(
+            app.manage(local_viewer::ViewerProcess::with_config(
                 data_dir.join("device.key"),
+                windows_notifications,
             ));
             Ok(())
         })
@@ -32,6 +41,8 @@ fn main() {
             local_viewer::start_p2p_host,
             local_viewer::connect_p2p_peer,
             local_viewer::get_p2p_status,
+            local_viewer::set_windows_notifications,
+            local_viewer::notify_windows,
             local_viewer::stop_p2p_processes,
             storage::db_list_contacts,
             storage::db_upsert_contact,

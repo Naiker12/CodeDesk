@@ -6,6 +6,7 @@
 //! The OTP is never transmitted over the wire. All MAC checks run in constant time.
 
 pub mod keystore;
+pub mod registration;
 pub mod totp;
 
 use spake2::{Ed25519Group, Identity, Password, Spake2};
@@ -155,6 +156,26 @@ pub fn verify_mac(expected: &[u8; CONFIRM_LEN], actual: &[u8]) -> bool {
     bool::from(expected.ct_eq(actual))
 }
 
+/// Generates a 256-bit single-use CSPRNG token for authenticated session resumption.
+pub fn generate_session_token() -> Result<[u8; CONFIRM_LEN], String> {
+    let mut token = [0u8; CONFIRM_LEN];
+    getrandom::fill(&mut token).map_err(|e| format!("CSPRNG falló: {e}"))?;
+    Ok(token)
+}
+
+/// Derives the single-use resume proof bound to a fresh server nonce and SPAKE2 host MAC.
+pub fn compute_resume_proof(
+    token: &[u8; CONFIRM_LEN],
+    nonce: &[u8; CONFIRM_LEN],
+    host_mac: &[u8; CONFIRM_LEN],
+) -> [u8; CONFIRM_LEN] {
+    let mut hasher = blake3::Hasher::new_keyed(token);
+    hasher.update(b"codedesk/v4/resume-proof");
+    hasher.update(nonce);
+    hasher.update(host_mac);
+    *hasher.finalize().as_bytes()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -271,5 +292,30 @@ mod tests {
             })
             .unwrap();
         assert!(!verify_mac(&expected3, &vmac3));
+    }
+
+    #[test]
+    fn resume_proof_binds_token_nonce_and_spake2_mac() {
+        let token = generate_session_token().unwrap();
+        let nonce = generate_session_token().unwrap();
+        let host_mac = [0x42; CONFIRM_LEN];
+        let p1 = compute_resume_proof(&token, &nonce, &host_mac);
+        let p2 = compute_resume_proof(&token, &nonce, &host_mac);
+        assert!(verify_mac(&p1, &p2));
+        let other_nonce = [0x11; CONFIRM_LEN];
+        assert!(!verify_mac(
+            &p1,
+            &compute_resume_proof(&token, &other_nonce, &host_mac)
+        ));
+        let other_token = generate_session_token().unwrap();
+        assert!(!verify_mac(
+            &p1,
+            &compute_resume_proof(&other_token, &nonce, &host_mac)
+        ));
+        let other_mac = [0x99; CONFIRM_LEN];
+        assert!(!verify_mac(
+            &p1,
+            &compute_resume_proof(&token, &nonce, &other_mac)
+        ));
     }
 }

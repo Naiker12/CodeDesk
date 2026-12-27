@@ -70,22 +70,67 @@ pub fn register_id(
     device_id: &str,
     ticket: &str,
     owner_token: &str,
+    signing_key: &[u8; 32],
 ) -> Result<(), String> {
+    register_id_with_ttl(base_url, device_id, ticket, owner_token, signing_key).map(|_| ())
+}
+
+fn register_id_with_ttl(
+    base_url: &str,
+    device_id: &str,
+    ticket: &str,
+    owner_token: &str,
+    signing_key: &[u8; 32],
+) -> Result<Duration, String> {
     let id = DeviceId::parse(device_id).map_err(|e| e.to_string())?;
     let base = validate_http_base(base_url)?;
     let url = format!("{base}/v1/register");
-    let body = serde_json::json!({
-        "id": id.as_str(),
-        "ticket": ticket,
-        "owner_token": owner_token,
-    })
-    .to_string();
+    let key = iroh::SecretKey::from_bytes(signing_key);
+    let challenge_url = format!("{base}/v2/challenge");
+    let id = id.as_str().to_owned();
+    let ticket = ticket.to_owned();
+    let token = owner_token.to_owned();
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
     let (status, resp) = rt.block_on(async move {
         let http = client()?;
+        let (code, raw) = timeout(Duration::from_secs(6), async {
+            let challenge_response = http
+                .post(challenge_url)
+                .header("content-type", "application/json")
+                .body(
+                    serde_json::to_string(&codedesk_infra_crypto::registration::ChallengeRequest {
+                        id: id.clone(),
+                        public_key: key.public(),
+                    })
+                    .map_err(|e| e.to_string())?,
+                )
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            read_bounded(challenge_response).await
+        })
+        .await
+        .map_err(|_| "Timeout solicitando challenge al rendezvous".to_string())??;
+        if code != 200 {
+            return Err(format!("Rendezvous rechazó challenge ({code})"));
+        }
+        let value: serde_json::Value =
+            serde_json::from_str(&raw).map_err(|_| "Challenge inválido")?;
+        let challenge = value
+            .get("challenge")
+            .and_then(|v| v.as_str())
+            .filter(|v| v.len() == 64)
+            .ok_or("Challenge inválido")?
+            .to_owned();
+        let body = serde_json::to_string(
+            &codedesk_infra_crypto::registration::SignedRegistration::sign(
+                id, ticket, token, challenge, &key,
+            ),
+        )
+        .map_err(|e| e.to_string())?;
         let res = timeout(
             Duration::from_secs(6),
             http.post(url)
@@ -101,7 +146,86 @@ pub fn register_id(
     if status != 200 {
         return Err(format!("Rendezvous rechazó registro ({status}): {resp}"));
     }
-    Ok(())
+    let value: serde_json::Value =
+        serde_json::from_str(&resp).map_err(|_| "Respuesta de registro inválida")?;
+    let seconds = value
+        .get("expires_in_seconds")
+        .and_then(|v| v.as_u64())
+        .filter(|v| (1..=86400).contains(v))
+        .ok_or("El rendezvous no devolvió un TTL válido")?;
+    Ok(Duration::from_secs(seconds))
+}
+
+pub enum LeaseEvent {
+    Registered(Duration),
+    Unavailable(String),
+}
+
+/// Renews presence independently of the blocking authentication/video loops.
+/// The owner token must be stable across process restarts and must never be logged.
+pub struct RegistrationLease {
+    stop: std::sync::mpsc::Sender<()>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl RegistrationLease {
+    pub fn start(
+        base_url: String,
+        device_id: String,
+        ticket: String,
+        owner_token: String,
+        signing_key: [u8; 32],
+        notify: impl Fn(LeaseEvent) + Send + 'static,
+    ) -> Result<Self, String> {
+        let ttl = register_id_with_ttl(&base_url, &device_id, &ticket, &owner_token, &signing_key)?;
+        notify(LeaseEvent::Registered(ttl));
+        let (stop, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::Builder::new()
+            .name("codedesk-presence".into())
+            .spawn(move || {
+                let mut delay = renewal_delay(ttl);
+                while matches!(
+                    rx.recv_timeout(delay),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                ) {
+                    match register_id_with_ttl(
+                        &base_url,
+                        &device_id,
+                        &ticket,
+                        &owner_token,
+                        &signing_key,
+                    ) {
+                        Ok(ttl) => {
+                            delay = renewal_delay(ttl);
+                            notify(LeaseEvent::Registered(ttl));
+                        }
+                        Err(err) => {
+                            notify(LeaseEvent::Unavailable(err));
+                            delay = Duration::from_secs(5);
+                        }
+                    }
+                }
+                unregister_id(&base_url, &device_id, &owner_token);
+            })
+            .map_err(|e| format!("No se pudo iniciar renovación de presencia: {e}"))?;
+        Ok(Self {
+            stop,
+            worker: Some(worker),
+        })
+    }
+}
+
+fn renewal_delay(ttl: Duration) -> Duration {
+    (ttl / 3).min(Duration::from_secs(40))
+}
+
+impl Drop for RegistrationLease {
+    fn drop(&mut self) {
+        let _ = self.stop.send(());
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
 }
 
 pub fn lookup_id(base_url: &str, device_id: &str) -> Result<String, String> {
@@ -214,6 +338,46 @@ pub fn unregister_id(base_url: &str, device_id: &str, owner_token: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lease_renews_past_initial_expiry_and_unregisters_on_stop() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let registry = std::sync::Arc::new(codedesk_rendezvous::Registry::with_ttl(
+            Duration::from_secs(2),
+        ));
+        let listener = rt
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = rt.spawn(codedesk_rendezvous::serve_listener(
+            listener,
+            registry.clone(),
+        ));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let lease = RegistrationLease::start(
+            url,
+            "123456789".into(),
+            serde_json::json!({"id": iroh::SecretKey::from_bytes(&[42; 32]).public()}).to_string(),
+            "stable-owner-token-for-test".into(),
+            [42; 32],
+            move |event| {
+                if let LeaseEvent::Registered(_) = event {
+                    let _ = tx.send(());
+                }
+            },
+        )
+        .unwrap();
+        rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        std::thread::sleep(Duration::from_millis(3200));
+        assert!(
+            registry.lookup("123456789").is_ok(),
+            "initial 2 s lease must have expired without renewal"
+        );
+        assert!(rx.try_iter().count() >= 2, "renewal acknowledgements");
+        drop(lease);
+        assert!(registry.lookup("123456789").is_err());
+        server.abort();
+    }
 
     #[test]
     fn validates_http_and_https_base_urls_without_credentials() {

@@ -10,11 +10,29 @@ export interface MonitorDto {
   height: number;
 }
 
+export interface PeerPermissionsDto {
+  screen: boolean;
+  input: boolean;
+  clipboard: boolean;
+  files: boolean;
+  audio: boolean;
+}
+
 export interface P2pStatusDto {
   running: boolean;
   exitCode: number | null;
   lastError: string | null;
   role: string | null;
+  phase: 'stopped' | 'starting' | 'waiting' | 'awaiting-consent' | 'connecting' | 'connected' | 'unavailable' | 'error';
+  receiving: boolean;
+  hostOtp: string | null;
+  peerId?: string | null;
+  peerPermissions?: PeerPermissionsDto | null;
+  remoteIp?: string | null;
+  pathKind?: 'direct' | 'relay' | 'custom' | 'unknown' | null;
+  peerName?: string | null;
+  peerOs?: string | null;
+  peerDeviceId?: string | null;
 }
 
 export interface HostParams {
@@ -88,9 +106,18 @@ export const p2pClient = {
     if (!isTauri()) throw new Error(requireDesktopMessage());
     await invoke('connect_p2p_peer', { ...params });
   },
+  async setWindowsNotifications(enabled: boolean): Promise<void> {
+    if (!isTauri()) return;
+    await invoke('set_windows_notifications', { enabled });
+  },
+  async notifyWindows(title: string, body: string, warning = false): Promise<void> {
+    if (!isTauri()) return;
+    await invoke('notify_windows', { title, body, warning });
+  },
   async getStatus(): Promise<P2pStatusDto> {
     if (!isTauri()) {
-      return { running: false, exitCode: null, lastError: null, role: null };
+      return { running: false, exitCode: null, lastError: null, role: null,
+        phase: 'stopped', receiving: false, hostOtp: null };
     }
     return invoke<P2pStatusDto>('get_p2p_status');
   },

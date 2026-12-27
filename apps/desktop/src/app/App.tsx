@@ -45,7 +45,16 @@ import { ErrorBoundary } from '../shared/ui/error-boundary';
 import { IdCodeInput } from '../shared/ui/id-code-input';
 import { formatId } from '../shared/lib/utils';
 import { useStore, validateRemoteId, type Mode, type Page } from '../shared/lib/store';
-import { generateOtp, p2pClient } from '../shared/ipc/client';
+import { generateOtp, p2pClient, type P2pStatusDto, type PeerPermissionsDto } from '../shared/ipc/client';
+import {
+  useP2pSession,
+  refreshP2pStatus,
+  startP2pHost,
+  connectP2pPeer,
+  stopP2pSession,
+  receptionLabel,
+} from '../shared/lib/p2p-session';
+import './reception.css';
 
 const navigation = [
   { name: 'Inicio', icon: Home },
@@ -53,6 +62,33 @@ const navigation = [
   { name: 'Archivos', icon: Folder },
   { name: 'Historial', icon: History },
 ] as const;
+
+function formatPeerPermissions(perms?: PeerPermissionsDto | null): string {
+  if (!perms) return 'Ver pantalla';
+  const labels = [
+    perms.screen && 'Ver pantalla',
+    perms.input && 'Controlar mouse y teclado',
+    perms.clipboard && 'Portapapeles',
+    perms.files && 'Transferir archivos',
+    perms.audio && 'Audio del sistema',
+  ].filter(Boolean) as string[];
+  return labels.length > 0 ? labels.join(' · ') : 'Ver pantalla';
+}
+
+function formatPeerRoute(status: P2pStatusDto): string {
+  if (status.pathKind === 'direct' && status.remoteIp) return `Directa · ${status.remoteIp}`;
+  if (status.pathKind === 'relay') return 'Vía relay cifrado (IP no directa)';
+  if (status.remoteIp) return status.remoteIp;
+  return 'Conexión cifrada';
+}
+
+function formatPeerSummary(status: P2pStatusDto): string {
+  const parts: string[] = [];
+  if (status.peerName) parts.push(status.peerName);
+  if (status.peerDeviceId) parts.push(`ID ${formatId(status.peerDeviceId)}`);
+  if (status.peerOs) parts.push(status.peerOs);
+  return parts.length > 0 ? parts.join(' · ') : 'Sin metadatos adicionales reportados';
+}
 
 export default function App() {
   const {
@@ -66,6 +102,7 @@ export default function App() {
     onboardingDone,
     setOnboardingDone,
     storageHydrated,
+    inAppToasts,
     addHistory,
     hydrateFromStorage,
   } = useStore();
@@ -73,7 +110,8 @@ export default function App() {
   const [remoteId, setRemoteId] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [hostOtp, setHostOtp] = useState(() => generateOtp());
+  const [consentDismissed, setConsentDismissed] = useState(false);
+  const { hostOtp, setHostOtp, status: p2pStatus, pending: p2pPending } = useP2pSession();
   const [palette, setPalette] = useState(false);
   const [query, setQuery] = useState('');
   const [help, setHelp] = useState(false);
@@ -87,7 +125,7 @@ export default function App() {
   const [connectCodec, setConnectCodec] = useState<'h264-hw' | 'h264'>('h264-hw');
   const [connectAudio, setConnectAudio] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [p2pActive, setP2pActive] = useState(false);
+  const p2pActive = p2pStatus.running;
   const [connectError, setConnectError] = useState('');
   const idInput = useRef<HTMLInputElement>(null);
 
@@ -113,39 +151,27 @@ export default function App() {
     return () => window.removeEventListener('keydown', handler);
   }, []);
   useEffect(() => {
-    if (!p2pActive || !p2pClient.isAvailable()) return;
-    let active = true;
-    const timer = setInterval(() => {
-      void p2pClient
-        .getStatus()
-        .then(status => {
-          if (!active || status.running) return;
-          setP2pActive(false);
-          if (status.lastError) {
-            setNotice(`Sesión P2P finalizada: ${status.lastError}`);
-          } else if (status.exitCode && status.exitCode !== 0) {
-            setNotice(`Sesión P2P finalizada (código ${status.exitCode}).`);
-          } else {
-            setNotice('Sesión P2P finalizada.');
-          }
-        })
-        .catch(() => {});
-    }, 1500);
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
-  }, [p2pActive]);
+    void refreshP2pStatus();
+    const timer = setInterval(() => void refreshP2pStatus(), 1000);
+    return () => clearInterval(timer);
+  }, []);
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(''), 3500);
     return () => clearTimeout(timer);
   }, [notice]);
+  useEffect(() => {
+    if (p2pStatus.phase !== 'awaiting-consent') setConsentDismissed(false);
+  }, [p2pStatus.phase]);
+
+  function notify(message: string) {
+    if (inAppToasts) setNotice(message);
+  }
 
   async function copy(value: string) {
     try {
       await navigator.clipboard.writeText(value);
-      setNotice('Copiado al portapapeles');
+      notify('Copiado al portapapeles');
     } catch {
       setNotice('No se pudo copiar. Selecciona el texto para copiarlo.');
     }
@@ -153,6 +179,10 @@ export default function App() {
 
   async function requestConnect(id = remoteId, nextMode: Mode = mode) {
     if (busy) return;
+    if (p2pActive || p2pPending) {
+      setError('Detén el proceso P2P activo antes de iniciar otra conexión.');
+      return;
+    }
     const clean = id.replace(/\s/g, '');
     const validation = validateRemoteId(clean, localId);
     if (validation) {
@@ -175,7 +205,7 @@ export default function App() {
     setBusy(true);
     setConnectError('');
     try {
-      await p2pClient.connectPeer({
+      await connectP2pPeer({
         codec: connectCodec,
         remoteId: connectTarget.id,
         rendezvousUrl,
@@ -196,7 +226,6 @@ export default function App() {
         direction: 'out',
         mode: connectTarget.mode,
       });
-      setP2pActive(true);
       setConnectTarget(null);
       setConnectOtp('');
       setNotice('Conectando por iroh + SPAKE2… Pulsa Esc en el viewer para cortar.');
@@ -211,11 +240,34 @@ export default function App() {
     if (!p2pClient.isAvailable() || busy) return;
     setBusy(true);
     try {
-      await p2pClient.stop();
-      setP2pActive(false);
+      await stopP2pSession();
       setNotice('Proceso P2P detenido');
     } catch (e) {
       setNotice(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggleReception() {
+    if (busy || p2pPending) return;
+    if (!p2pClient.isAvailable()) {
+      setNotice('Recibir conexiones requiere la app de escritorio (npm run desktop).');
+      return;
+    }
+    if (p2pStatus.running) {
+      if (p2pStatus.role === 'host') await stopP2p();
+      return;
+    }
+    setBusy(true);
+    try {
+      await startP2pHost({
+        codec: 'h264', deviceId: localId, rendezvousUrl, otp: hostOtp,
+        allowInput: false, allowClipboard: false, allowFiles: false, allowAudio: false,
+        monitor: 1, relay,
+      });
+    } catch (error) {
+      setNotice(String(error));
     } finally {
       setBusy(false);
     }
@@ -242,18 +294,68 @@ export default function App() {
   ].filter(c => c.label.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
 
   const cleanRemote = remoteId.replace(/\s/g, '');
-  const wireState = busy || connectTarget
-    ? 'connecting'
-    : error
+  const wireState = p2pStatus.phase === 'connected'
+    ? 'connected'
+    : p2pStatus.phase === 'error' || p2pStatus.phase === 'unavailable'
       ? 'error'
-      : cleanRemote.length === 9
-        ? 'ready'
-        : cleanRemote.length > 0
-          ? 'typing'
-          : 'idle';
+      : p2pStatus.receiving
+        ? 'waiting'
+        : p2pStatus.phase === 'starting' || p2pStatus.phase === 'connecting' || p2pStatus.phase === 'awaiting-consent' || p2pPending
+          ? 'connecting'
+          : error
+            ? 'error'
+            : cleanRemote.length === 9
+              ? 'ready'
+              : cleanRemote.length > 0
+                ? 'typing'
+                : 'idle';
+  const wireLabel = p2pStatus.phase === 'awaiting-consent' ? 'Esperando tu aceptación'
+    : p2pStatus.phase === 'connected' ? 'Conectado'
+    : p2pStatus.receiving ? 'Esperando conexiones'
+      : wireState === 'connecting' ? 'Conectando…'
+        : wireState === 'error' ? 'Conexión no disponible' : 'Sin conexión activa';
 
   return (
     <div className="app-shell">
+      {p2pStatus.running &&
+        p2pStatus.role === 'host' &&
+        (p2pStatus.phase === 'awaiting-consent' || p2pStatus.phase === 'connected') && (
+          <aside
+            className="host-session-banner"
+            data-phase={p2pStatus.phase}
+            role="alert"
+            aria-label={
+              p2pStatus.phase === 'awaiting-consent'
+                ? 'Solicitud entrante pendiente'
+                : 'Sesión remota activa'
+            }
+          >
+            <ShieldCheck size={18} />
+            <div>
+              <strong>
+                {p2pStatus.phase === 'awaiting-consent'
+                  ? 'Solicitud entrante · responde en la ventana de CodeDesk'
+                  : 'Sesión remota activa en este equipo'}
+              </strong>
+              <span className="banner-perms">
+                {formatPeerSummary(p2pStatus)} · {formatPeerRoute(p2pStatus)}
+              </span>
+              {p2pStatus.peerId && <code title={p2pStatus.peerId}>{p2pStatus.peerId}</code>}
+              <span className="banner-perms">
+                Permisos: {formatPeerPermissions(p2pStatus.peerPermissions)}
+              </span>
+            </div>
+            <Button
+              variant="destructive"
+              onClick={() => void stopP2p()}
+              disabled={busy || p2pPending}
+            >
+              {p2pStatus.phase === 'awaiting-consent'
+                ? 'Rechazar y detener'
+                : 'Terminar acceso remoto'}
+            </Button>
+          </aside>
+        )}
       <header className="titlebar">
         <Brand />
         <span className="titlebar-divider" />
@@ -352,6 +454,7 @@ export default function App() {
                     <Link2 size={18} />
                   </span>
                   <span className="wire-dash wire-dash-right" />
+                  <span className="wire-label">{wireLabel}</span>
                 </div>
                 <div className="visual-device">
                   <Computer remote />
@@ -383,6 +486,7 @@ export default function App() {
                     <button
                       className="icon-button"
                       aria-label="Renovar OTP temporal"
+                      disabled={p2pActive || p2pPending}
                       onClick={() => {
                         setHostOtp(generateOtp());
                         setNotice('OTP temporal renovada');
@@ -392,6 +496,24 @@ export default function App() {
                     </button>
                   </div>
                   <span className="id-caption">Comparte tu ID y la OTP solo con quien confíes.</span>
+                  <div className="reception-control" data-phase={p2pStatus.phase}>
+                    <label className="reception-toggle">
+                      <span>Recibir conexiones</span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-label="Recibir conexiones"
+                        aria-checked={p2pStatus.running && p2pStatus.role === 'host'}
+                        disabled={busy || p2pPending || (p2pActive && p2pStatus.role !== 'host') || !storageHydrated}
+                        onClick={() => void toggleReception()}
+                      ><span /></button>
+                    </label>
+                    <span role="status" className="reception-status">
+                      {p2pPending ? 'Actualizando recepción…' : receptionLabel(p2pStatus)}
+                    </span>
+                    <span className="id-caption">Inicio comparte solo pantalla del monitor 1. Más permisos en «Configurar P2P».</span>
+                    {p2pStatus.lastError && <p className="field-error" role="alert">{p2pStatus.lastError}</p>}
+                  </div>
                 </div>
 
                 <form
@@ -550,15 +672,15 @@ export default function App() {
         <ErrorBoundary compact resetKey={page} title="No se pudo cargar esta sección.">
           <Suspense fallback={<p className="muted small-text" role="status">Cargando…</p>}>
             {page === 'Contactos' && (
-              <Contacts onConnect={id => requestConnect(id, mode)} notify={setNotice} />
+              <Contacts onConnect={id => requestConnect(id, mode)} notify={notify} />
             )}
             {page === 'Historial' && (
               <HistoryPage onConnect={id => requestConnect(id, mode)} />
             )}
             {page === 'Archivos' && (
-              <FilesPage onBack={() => setPage('Inicio')} notify={setNotice} />
+              <FilesPage onBack={() => setPage('Inicio')} notify={notify} />
             )}
-            {page === 'Ajustes' && <Settings notify={setNotice} />}
+            {page === 'Ajustes' && <Settings notify={notify} />}
           </Suspense>
         </ErrorBoundary>
 
@@ -599,6 +721,72 @@ export default function App() {
           </button>
         </div>
       )}
+
+      <Dialog
+        open={
+          p2pStatus.running &&
+          p2pStatus.role === 'host' &&
+          p2pStatus.phase === 'awaiting-consent' &&
+          !consentDismissed
+        }
+        onOpenChange={open => {
+          if (!open) setConsentDismissed(true);
+        }}
+        title="Solicitud de conexión entrante"
+        description="Un equipo remoto completó la autenticación OTP y espera tu decisión."
+      >
+        <div className="incoming-details">
+          <div className="incoming-row">
+            <span>Equipo (reportado)</span>
+            <strong>{p2pStatus.peerName || 'Sin nombre'}</strong>
+          </div>
+          {p2pStatus.peerDeviceId && (
+            <div className="incoming-row">
+              <span>ID (reportado)</span>
+              <code>{formatId(p2pStatus.peerDeviceId)}</code>
+            </div>
+          )}
+          {p2pStatus.peerOs && (
+            <div className="incoming-row">
+              <span>Sistema (reportado)</span>
+              <strong>{p2pStatus.peerOs}</strong>
+            </div>
+          )}
+          <div className="incoming-row">
+            <span>Dirección / Ruta</span>
+            <strong>{formatPeerRoute(p2pStatus)}</strong>
+          </div>
+          <div className="incoming-row">
+            <span>Permisos</span>
+            <strong>{formatPeerPermissions(p2pStatus.peerPermissions)}</strong>
+          </div>
+          {p2pStatus.peerId && (
+            <div className="incoming-row">
+              <span>Identidad Ed25519</span>
+              <code className="incoming-key" title={p2pStatus.peerId}>
+                {p2pStatus.peerId}
+              </code>
+            </div>
+          )}
+        </div>
+        <p className="incoming-note">
+          El nombre, ID y SO son reportados por el equipo remoto (no verificados). La identidad
+          criptográfica verificada es la clave Ed25519. Para permitir el acceso, pulsa{' '}
+          <strong>Aceptar</strong> en la ventana flotante protegida de CodeDesk.
+        </p>
+        <div className="dialog-actions">
+          <Button variant="outline" onClick={() => setConsentDismissed(true)}>
+            Ocultar aviso
+          </Button>
+          <Button
+            variant="destructive"
+            onClick={() => void stopP2p()}
+            disabled={busy || p2pPending}
+          >
+            Rechazar y detener
+          </Button>
+        </div>
+      </Dialog>
 
       <Dialog
         open={palette}

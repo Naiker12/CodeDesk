@@ -4,8 +4,8 @@
 //! Versioned wire protocol for CodeDesk P2P sessions (control, PAKE auth, video, input, clipboard).
 //! Pure Rust, zero OS/UI/network dependencies. All lengths are validated before allocating.
 
-pub const VERSION: u16 = 1;
-pub const ALPN: &[u8] = b"codedesk/1";
+pub const VERSION: u16 = 5;
+pub const ALPN: &[u8] = b"codedesk/5";
 pub const MAX_CONTROL_BYTES: usize = 64 * 1024;
 pub const MAX_CLIPBOARD_BYTES: usize = 64 * 1024;
 pub const MAX_CHAT_BYTES: usize = 2000;
@@ -25,6 +25,11 @@ pub const MAX_FPS: u32 = 120;
 pub const MAX_BITRATE_KBPS: u32 = 100_000;
 pub const MIN_BITRATE_KBPS: u32 = 64;
 pub const MAX_CODECS_LIST: usize = 8;
+pub const MAX_MONITORS_LIST: usize = 16;
+pub const MAX_MONITOR_NAME_BYTES: usize = 64;
+pub const MAX_PEER_NAME_BYTES: usize = 64;
+pub const MAX_PEER_OS_BYTES: usize = 48;
+pub const MAX_PEER_DEVICE_ID_BYTES: usize = 16;
 pub const VIDEO_HEADER_LEN: usize = 34;
 
 pub const PERM_VIEW: u8 = 0b0000_0001;
@@ -117,6 +122,46 @@ pub fn validate_video_params(
     Ok(())
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WirePeerInfo {
+    /// Self-reported (UNVERIFIED) display name/alias. Verified identity is the Ed25519 EndpointId.
+    pub name: String,
+    /// Self-reported OS label (e.g. "Windows 11", "Linux").
+    pub os: String,
+    /// Self-reported 9-digit display ID if provided (empty when omitted).
+    pub device_id: String,
+}
+
+impl WirePeerInfo {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.name.len() > MAX_PEER_NAME_BYTES || self.name.chars().any(char::is_control) {
+            return Err("Nombre de equipo remoto inválido");
+        }
+        if self.os.len() > MAX_PEER_OS_BYTES || self.os.chars().any(char::is_control) {
+            return Err("Etiqueta de sistema operativo inválida");
+        }
+        if self.device_id.len() > MAX_PEER_DEVICE_ID_BYTES {
+            return Err("ID de equipo remoto inválido");
+        }
+        if !self.device_id.is_empty()
+            && (self.device_id.len() != 9
+                || !self.device_id.bytes().all(|b| b.is_ascii_digit())
+                || self.device_id == "000000000")
+        {
+            return Err("ID de equipo remoto debe ser vacío o 9 dígitos válidos");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WireMonitorInfo {
+    pub index: u8,
+    pub width: u32,
+    pub height: u32,
+    pub name: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ControlMessage {
     Hello {
@@ -128,6 +173,8 @@ pub enum ControlMessage {
         bitrate_kbps: u32,
         requested_perms: u8,
         pake_msg: Vec<u8>,
+        /// Self-reported metadata for host consent UI (never used for authorization).
+        peer_info: WirePeerInfo,
     },
     Negotiated {
         version: u16,
@@ -143,6 +190,7 @@ pub enum ControlMessage {
         mac: [u8; 32],
     },
     AuthOk,
+    ConsentPending,
     Reject {
         version: u16,
         code: u16,
@@ -157,6 +205,42 @@ pub enum ControlMessage {
     },
     ChatMessage {
         text: String,
+    },
+    LatencyPing {
+        probe_id: u32,
+        sent_at_us: u64,
+    },
+    LatencyPong {
+        probe_id: u32,
+        sent_at_us: u64,
+        host_processing_us: u64,
+    },
+    MonitorList {
+        active_index: u8,
+        monitors: Vec<WireMonitorInfo>,
+    },
+    SwitchMonitor {
+        index: u8,
+    },
+    MonitorChanged {
+        active_index: u8,
+        width: u32,
+        height: u32,
+        ok: bool,
+        message: String,
+    },
+    /// Host -> Viewer after AuthOk: single-use ephemeral secret for secure session resume.
+    ReconnectGrant {
+        token: [u8; 32],
+        ttl_seconds: u16,
+    },
+    /// Host -> Viewer after SPAKE2 confirms the same peer during the reconnect grace window.
+    ResumeChallenge {
+        nonce: [u8; 32],
+    },
+    /// Viewer -> Host proof `blake3_keyed(token, nonce || host_mac)` (or zeros to request prompt).
+    ResumeProof {
+        mac: [u8; 32],
     },
     Bye,
 }
@@ -175,6 +259,7 @@ impl ControlMessage {
                 bitrate_kbps,
                 requested_perms,
                 pake_msg,
+                peer_info,
             } => {
                 if codecs.is_empty() || codecs.len() > MAX_CODECS_LIST {
                     return Err("Lista de códecs inválida");
@@ -185,6 +270,7 @@ impl ControlMessage {
                 if pake_msg.is_empty() || pake_msg.len() > 128 {
                     return Err("Mensaje SPAKE2 inválido");
                 }
+                peer_info.validate()?;
                 validate_video_params(*max_width, *max_height, *max_fps, *bitrate_kbps)?;
                 payload.push(1);
                 payload.extend_from_slice(&version.to_le_bytes());
@@ -199,6 +285,14 @@ impl ControlMessage {
                 payload.push(*requested_perms);
                 payload.push(pake_msg.len() as u8);
                 payload.extend_from_slice(pake_msg);
+                for field in [
+                    peer_info.name.as_bytes(),
+                    peer_info.os.as_bytes(),
+                    peer_info.device_id.as_bytes(),
+                ] {
+                    payload.push(field.len() as u8);
+                    payload.extend_from_slice(field);
+                }
             }
             Self::Negotiated {
                 version,
@@ -235,6 +329,7 @@ impl ControlMessage {
             Self::AuthOk => {
                 payload.push(7);
             }
+            Self::ConsentPending => payload.push(10),
             Self::Reject {
                 version,
                 code,
@@ -275,6 +370,99 @@ impl ControlMessage {
                 payload.push(9);
                 payload.extend_from_slice(&(raw.len() as u16).to_le_bytes());
                 payload.extend_from_slice(raw);
+            }
+            Self::LatencyPing {
+                probe_id,
+                sent_at_us,
+            } => {
+                payload.push(11);
+                payload.extend_from_slice(&probe_id.to_le_bytes());
+                payload.extend_from_slice(&sent_at_us.to_le_bytes());
+            }
+            Self::LatencyPong {
+                probe_id,
+                sent_at_us,
+                host_processing_us,
+            } => {
+                payload.push(12);
+                payload.extend_from_slice(&probe_id.to_le_bytes());
+                payload.extend_from_slice(&sent_at_us.to_le_bytes());
+                payload.extend_from_slice(&host_processing_us.to_le_bytes());
+            }
+            Self::MonitorList {
+                active_index,
+                monitors,
+            } => {
+                if monitors.is_empty() || monitors.len() > MAX_MONITORS_LIST {
+                    return Err("Lista de monitores inválida");
+                }
+                if *active_index == 0 {
+                    return Err("Índice de monitor activo inválido");
+                }
+                payload.push(13);
+                payload.push(*active_index);
+                payload.push(monitors.len() as u8);
+                for m in monitors {
+                    let name = m.name.as_bytes();
+                    if m.index == 0
+                        || m.index as usize > MAX_MONITORS_LIST
+                        || m.width == 0
+                        || m.height == 0
+                        || name.len() > MAX_MONITOR_NAME_BYTES
+                    {
+                        return Err("Descriptor de monitor inválido");
+                    }
+                    payload.push(m.index);
+                    payload.extend_from_slice(&m.width.to_le_bytes());
+                    payload.extend_from_slice(&m.height.to_le_bytes());
+                    payload.push(name.len() as u8);
+                    payload.extend_from_slice(name);
+                }
+            }
+            Self::SwitchMonitor { index } => {
+                if *index == 0 || *index as usize > MAX_MONITORS_LIST {
+                    return Err("Índice de monitor fuera de rango");
+                }
+                payload.push(14);
+                payload.push(*index);
+            }
+            Self::MonitorChanged {
+                active_index,
+                width,
+                height,
+                ok,
+                message,
+            } => {
+                let raw = message.as_bytes();
+                if *active_index == 0
+                    || *active_index as usize > MAX_MONITORS_LIST
+                    || raw.len() > 256
+                {
+                    return Err("Respuesta de cambio de monitor inválida");
+                }
+                payload.push(15);
+                payload.push(*active_index);
+                payload.extend_from_slice(&width.to_le_bytes());
+                payload.extend_from_slice(&height.to_le_bytes());
+                payload.push(u8::from(*ok));
+                payload.extend_from_slice(&(raw.len() as u16).to_le_bytes());
+                payload.extend_from_slice(raw);
+            }
+            Self::ReconnectGrant { token, ttl_seconds } => {
+                if *ttl_seconds == 0 || *ttl_seconds > 600 {
+                    return Err("TTL de reconexión fuera de rango");
+                }
+                payload.push(16);
+                payload.extend_from_slice(token);
+                payload.extend_from_slice(&ttl_seconds.to_le_bytes());
+            }
+            Self::ResumeChallenge { nonce } => {
+                payload.push(17);
+                payload.extend_from_slice(nonce);
+            }
+            Self::ResumeProof { mac } => {
+                payload.push(18);
+                payload.extend_from_slice(mac);
             }
             Self::Bye => {
                 payload.push(5);
@@ -328,6 +516,33 @@ impl ControlMessage {
                     return Err("Mensaje SPAKE2 inválido");
                 }
                 let pake_msg = cursor.read_exact(pake_len)?.to_vec();
+                let name_len = cursor.read_u8()? as usize;
+                if name_len > MAX_PEER_NAME_BYTES {
+                    return Err("Nombre de equipo remoto demasiado largo");
+                }
+                let name = std::str::from_utf8(cursor.read_exact(name_len)?)
+                    .map_err(|_| "Nombre de equipo remoto no es UTF-8 válido")?
+                    .to_owned();
+                let os_len = cursor.read_u8()? as usize;
+                if os_len > MAX_PEER_OS_BYTES {
+                    return Err("Etiqueta de SO demasiado larga");
+                }
+                let os = std::str::from_utf8(cursor.read_exact(os_len)?)
+                    .map_err(|_| "Etiqueta de SO no es UTF-8 válido")?
+                    .to_owned();
+                let id_len = cursor.read_u8()? as usize;
+                if id_len > MAX_PEER_DEVICE_ID_BYTES {
+                    return Err("ID de equipo remoto demasiado largo");
+                }
+                let device_id = std::str::from_utf8(cursor.read_exact(id_len)?)
+                    .map_err(|_| "ID de equipo remoto no es UTF-8 válido")?
+                    .to_owned();
+                let peer_info = WirePeerInfo {
+                    name,
+                    os,
+                    device_id,
+                };
+                peer_info.validate()?;
                 validate_video_params(max_width, max_height, max_fps, bitrate_kbps)?;
                 Self::Hello {
                     version,
@@ -338,6 +553,7 @@ impl ControlMessage {
                     bitrate_kbps,
                     requested_perms,
                     pake_msg,
+                    peer_info,
                 }
             }
             2 => {
@@ -400,6 +616,7 @@ impl ControlMessage {
                 Self::AuthConfirm { mac }
             }
             7 => Self::AuthOk,
+            10 => Self::ConsentPending,
             8 => {
                 let len = cursor.read_u32()? as usize;
                 if len > MAX_CLIPBOARD_BYTES - 16 {
@@ -422,6 +639,95 @@ impl ControlMessage {
                     .to_owned();
                 Self::ChatMessage { text }
             }
+            11 => Self::LatencyPing {
+                probe_id: cursor.read_u32()?,
+                sent_at_us: cursor.read_u64()?,
+            },
+            12 => Self::LatencyPong {
+                probe_id: cursor.read_u32()?,
+                sent_at_us: cursor.read_u64()?,
+                host_processing_us: cursor.read_u64()?,
+            },
+            13 => {
+                let active_index = cursor.read_u8()?;
+                let count = cursor.read_u8()? as usize;
+                if active_index == 0 || count == 0 || count > MAX_MONITORS_LIST {
+                    return Err("Lista de monitores inválida");
+                }
+                let mut monitors = Vec::with_capacity(count);
+                for _ in 0..count {
+                    let index = cursor.read_u8()?;
+                    let width = cursor.read_u32()?;
+                    let height = cursor.read_u32()?;
+                    let name_len = cursor.read_u8()? as usize;
+                    if index == 0
+                        || index as usize > MAX_MONITORS_LIST
+                        || width == 0
+                        || height == 0
+                        || name_len > MAX_MONITOR_NAME_BYTES
+                    {
+                        return Err("Descriptor de monitor inválido");
+                    }
+                    let name = std::str::from_utf8(cursor.read_exact(name_len)?)
+                        .map_err(|_| "Nombre de monitor no es UTF-8")?
+                        .to_owned();
+                    monitors.push(WireMonitorInfo {
+                        index,
+                        width,
+                        height,
+                        name,
+                    });
+                }
+                Self::MonitorList {
+                    active_index,
+                    monitors,
+                }
+            }
+            14 => {
+                let index = cursor.read_u8()?;
+                if index == 0 || index as usize > MAX_MONITORS_LIST {
+                    return Err("Índice de monitor fuera de rango");
+                }
+                Self::SwitchMonitor { index }
+            }
+            15 => {
+                let active_index = cursor.read_u8()?;
+                let width = cursor.read_u32()?;
+                let height = cursor.read_u32()?;
+                let ok_byte = cursor.read_u8()?;
+                let msg_len = cursor.read_u16()? as usize;
+                if active_index == 0
+                    || active_index as usize > MAX_MONITORS_LIST
+                    || ok_byte > 1
+                    || msg_len > 256
+                {
+                    return Err("Respuesta de cambio de monitor inválida");
+                }
+                let message = std::str::from_utf8(cursor.read_exact(msg_len)?)
+                    .map_err(|_| "Mensaje de monitor no es UTF-8")?
+                    .to_owned();
+                Self::MonitorChanged {
+                    active_index,
+                    width,
+                    height,
+                    ok: ok_byte == 1,
+                    message,
+                }
+            }
+            16 => {
+                let token: [u8; 32] = cursor.read_exact(32)?.try_into().unwrap();
+                let ttl_seconds = cursor.read_u16()?;
+                if ttl_seconds == 0 || ttl_seconds > 600 {
+                    return Err("TTL de reconexión fuera de rango");
+                }
+                Self::ReconnectGrant { token, ttl_seconds }
+            }
+            17 => Self::ResumeChallenge {
+                nonce: cursor.read_exact(32)?.try_into().unwrap(),
+            },
+            18 => Self::ResumeProof {
+                mac: cursor.read_exact(32)?.try_into().unwrap(),
+            },
             _ => return Err("Tipo de mensaje de control desconocido"),
         };
         if cursor.remaining() != 0 {
@@ -466,6 +772,10 @@ pub enum WireInput {
     Text {
         text: String,
     },
+    /// Diagnostic probe carried over the real input stream without injecting OS input.
+    LatencyProbe {
+        probe_id: u16,
+    },
 }
 impl WireInput {
     pub fn encode(&self) -> Result<Vec<u8>, &'static str> {
@@ -507,6 +817,13 @@ impl WireInput {
                 payload.push(5);
                 payload.extend_from_slice(&(raw.len() as u16).to_le_bytes());
                 payload.extend_from_slice(raw);
+            }
+            Self::LatencyProbe { probe_id } => {
+                if *probe_id == 0 {
+                    return Err("ID de sonda de latencia inválido");
+                }
+                payload.push(6);
+                payload.extend_from_slice(&probe_id.to_le_bytes());
             }
         }
         if payload.len() > MAX_INPUT_BYTES {
@@ -573,6 +890,13 @@ impl WireInput {
                     .to_owned();
                 Self::Text { text }
             }
+            6 => {
+                let probe_id = cursor.read_u16()?;
+                if probe_id == 0 {
+                    return Err("ID de sonda de latencia inválido");
+                }
+                Self::LatencyProbe { probe_id }
+            }
             _ => return Err("Evento de entrada desconocido"),
         };
         if cursor.remaining() != 0 {
@@ -591,6 +915,8 @@ pub struct VideoFrameHeader {
     pub width: u32,
     pub height: u32,
     pub payload_len: u32,
+    /// Optional non-zero latency probe identifier echoed from `WireInput::LatencyProbe`.
+    pub probe_id: u16,
 }
 impl VideoFrameHeader {
     pub fn encode(&self) -> Result<[u8; VIDEO_HEADER_LEN], &'static str> {
@@ -615,7 +941,7 @@ impl VideoFrameHeader {
         buf[20..24].copy_from_slice(&self.width.to_le_bytes());
         buf[24..28].copy_from_slice(&self.height.to_le_bytes());
         buf[28..32].copy_from_slice(&self.payload_len.to_le_bytes());
-        buf[32..34].copy_from_slice(&0u16.to_le_bytes());
+        buf[32..34].copy_from_slice(&self.probe_id.to_le_bytes());
         Ok(buf)
     }
 
@@ -634,10 +960,7 @@ impl VideoFrameHeader {
         let width = u32::from_le_bytes(bytes[20..24].try_into().unwrap());
         let height = u32::from_le_bytes(bytes[24..28].try_into().unwrap());
         let payload_len = u32::from_le_bytes(bytes[28..32].try_into().unwrap());
-        let reserved = u16::from_le_bytes([bytes[32], bytes[33]]);
-        if reserved != 0 {
-            return Err("Campo reservado de video distinto de cero");
-        }
+        let probe_id = u16::from_le_bytes([bytes[32], bytes[33]]);
         if width < 2
             || height < 2
             || width > MAX_VIDEO_DIM
@@ -658,6 +981,7 @@ impl VideoFrameHeader {
             width,
             height,
             payload_len,
+            probe_id,
         })
     }
 }
@@ -1041,9 +1365,13 @@ mod tests {
 
     #[test]
     fn rejects_unknown_versions_and_oversized_messages() {
-        assert!(validate_envelope(1, MAX_CONTROL_BYTES).is_ok());
+        assert!(validate_envelope(VERSION, MAX_CONTROL_BYTES).is_ok());
         assert!(validate_envelope(0, 1).is_err());
-        assert!(validate_envelope(1, MAX_CONTROL_BYTES + 1).is_err());
+        assert!(validate_envelope(VERSION, MAX_CONTROL_BYTES + 1).is_err());
+        assert!(validate_envelope(1, 1).is_err());
+        assert!(validate_envelope(2, 1).is_err());
+        assert!(validate_envelope(3, 1).is_err());
+        assert!(validate_envelope(4, 1).is_err());
     }
 
     #[test]
@@ -1080,6 +1408,11 @@ mod tests {
                 bitrate_kbps: 8000,
                 requested_perms: PERM_VIEW | PERM_INPUT | PERM_CLIPBOARD,
                 pake_msg: vec![7; 33],
+                peer_info: WirePeerInfo {
+                    name: "PC Oficina".into(),
+                    os: "Windows".into(),
+                    device_id: "731204556".into(),
+                },
             },
             ControlMessage::Negotiated {
                 version: VERSION,
@@ -1093,6 +1426,7 @@ mod tests {
             },
             ControlMessage::AuthConfirm { mac: [3; 32] },
             ControlMessage::AuthOk,
+            ControlMessage::ConsentPending,
             ControlMessage::Reject {
                 version: VERSION,
                 code: 42,
@@ -1108,6 +1442,46 @@ mod tests {
             ControlMessage::ChatMessage {
                 text: "Mensaje directo cifrado".into(),
             },
+            ControlMessage::LatencyPing {
+                probe_id: 42,
+                sent_at_us: 1_234_567,
+            },
+            ControlMessage::LatencyPong {
+                probe_id: 42,
+                sent_at_us: 1_234_567,
+                host_processing_us: 890,
+            },
+            ControlMessage::MonitorList {
+                active_index: 1,
+                monitors: vec![
+                    WireMonitorInfo {
+                        index: 1,
+                        width: 1920,
+                        height: 1080,
+                        name: "Principal".into(),
+                    },
+                    WireMonitorInfo {
+                        index: 2,
+                        width: 1280,
+                        height: 720,
+                        name: "Secundario".into(),
+                    },
+                ],
+            },
+            ControlMessage::SwitchMonitor { index: 2 },
+            ControlMessage::MonitorChanged {
+                active_index: 2,
+                width: 1280,
+                height: 720,
+                ok: true,
+                message: String::new(),
+            },
+            ControlMessage::ReconnectGrant {
+                token: [0xAB; 32],
+                ttl_seconds: 120,
+            },
+            ControlMessage::ResumeChallenge { nonce: [0xCD; 32] },
+            ControlMessage::ResumeProof { mac: [0xEF; 32] },
             ControlMessage::Bye,
         ];
         for msg in messages {
@@ -1157,6 +1531,7 @@ mod tests {
             WireInput::Text {
                 text: "áéíóúñ¿¡".into(),
             },
+            WireInput::LatencyProbe { probe_id: 17 },
         ] {
             let framed = event.encode().unwrap();
             let len = WireInput::decode_len([framed[0], framed[1]]).unwrap();
@@ -1180,6 +1555,7 @@ mod tests {
             .encode()
             .is_err()
         );
+        assert!(WireInput::LatencyProbe { probe_id: 0 }.encode().is_err());
     }
 
     #[test]
@@ -1192,9 +1568,31 @@ mod tests {
             width: 1920,
             height: 1080,
             payload_len: 32_000,
+            probe_id: 513,
         };
         let raw = hdr.encode().unwrap();
         assert_eq!(VideoFrameHeader::decode(&raw).unwrap(), hdr);
+        let mut bad_ver = raw;
+        bad_ver[0..2].copy_from_slice(&4u16.to_le_bytes());
+        assert!(VideoFrameHeader::decode(&bad_ver).is_err());
+        assert!(
+            WirePeerInfo {
+                name: "ok".into(),
+                os: "Windows".into(),
+                device_id: "123".into(),
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            WirePeerInfo {
+                name: "bad\nname".into(),
+                os: "Windows".into(),
+                device_id: String::new(),
+            }
+            .validate()
+            .is_err()
+        );
         let mut oversized = raw;
         oversized[28..32].copy_from_slice(&((MAX_VIDEO_PACKET_BYTES as u32) + 1).to_le_bytes());
         assert!(VideoFrameHeader::decode(&oversized).is_err());

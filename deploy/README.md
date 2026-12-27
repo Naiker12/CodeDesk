@@ -12,5 +12,8 @@ Luego en CodeDesk usa `https://codedesk.tu-dominio.com` como dirección de rende
 
 - El contenedor `codedesk-rendezvous` corre sin root (`uid 10001`), con sistema de archivos en solo lectura, `cap_drop: ALL` y `no-new-privileges`.
 - Caddy limita el cuerpo HTTP a `8 KB` y gestiona certificados TLS automáticamente.
-- El registro en memoria caduca tras `120 s` y protege cada ID activo con un `owner_token` CSPRNG (hash `blake3`).
+- La presencia en memoria caduca tras `120 s`; el host la renueva cada 40 s. El registro exige firma Ed25519 y challenge de un solo uso. El token por sí solo no permite registrar.
+- La propiedad ID–clave se conserva en `/data/ownership.sqlite`, dentro del volumen `rendezvous_data`, incluso al vencer la presencia. Preserva y respalda este volumen; no lo borres durante una actualización.
+- Se admiten hasta 128 conexiones, 8 por IP TCP; presupuesto de ráfaga de 120 unidades por IP y recuperación de una por segundo. Presencia consume unidades por cada ID. Detrás de Caddy se comparte el presupuesto del proxy; no se confía en cabeceras de IP externas. Detalles en [Sprint 2](../docs/sprint2.md).
+- Actualiza cliente y servidor juntos: los clientes antiguos sin firma no pueden registrar. El protocolo de sesión actual usa `codedesk/5`.
 - Para uso solo en LAN sin dominio ni TLS, puedes ejecutar el binario directamente: `cargo run -p codedesk-rendezvous -- --bind 0.0.0.0:21116`.

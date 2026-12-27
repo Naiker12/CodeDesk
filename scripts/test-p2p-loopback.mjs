@@ -45,7 +45,7 @@ async function waitForFile(path, prefix, timeoutMs = 15000) {
 }
 
 const host = runProcess([
-  '--host', '--test-pattern', '--pattern-size', '1920x1080',
+  '--host', '--test-pattern', '--test-consent', 'accept', '--pattern-size', '1920x1080',
   '--codec', 'h264-hw', '--allow-input', '--allow-clipboard',
   '--duration-seconds', '6',
   '--ticket-file', ticketFile, '--otp-file', otpFile, '--report', hostReport,

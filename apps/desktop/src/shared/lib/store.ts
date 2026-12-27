@@ -3,6 +3,7 @@
 
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { p2pClient } from '../ipc/client';
 import {
   contactToDevice,
   deviceToContact,
@@ -63,6 +64,10 @@ interface State {
   setQuality: (value: string) => void;
   server: string;
   setServer: (value: string) => void;
+  windowsNotifications: boolean;
+  setWindowsNotifications: (enabled: boolean) => void;
+  inAppToasts: boolean;
+  setInAppToasts: (enabled: boolean) => void;
   onboardingDone: boolean;
   setOnboardingDone: (done: boolean) => void;
   storageHydrated: boolean;
@@ -119,6 +124,21 @@ export const useStore = create<State>()(
         set({ server });
         void storageClient.setSetting('server', server).catch(reportDbError);
       },
+      windowsNotifications: true,
+      setWindowsNotifications: enabled => {
+        set({ windowsNotifications: enabled });
+        void storageClient
+          .setSetting('windows_notifications', enabled ? 'true' : 'false')
+          .catch(reportDbError);
+        void p2pClient.setWindowsNotifications(enabled).catch(() => {});
+      },
+      inAppToasts: true,
+      setInAppToasts: enabled => {
+        set({ inAppToasts: enabled });
+        void storageClient
+          .setSetting('in_app_toasts', enabled ? 'true' : 'false')
+          .catch(reportDbError);
+      },
       onboardingDone: false,
       setOnboardingDone: done => {
         set({ onboardingDone: done });
@@ -141,17 +161,31 @@ export const useStore = create<State>()(
           return null;
         }
         try {
-          const [contacts, hist, savedLocalId, theme, alias, quality, server, onboarded] =
-            await Promise.all([
-              storageClient.listContacts(),
-              storageClient.listHistory(200),
-              storageClient.getSetting('local_device_id'),
-              storageClient.getSetting('theme'),
-              storageClient.getSetting('alias'),
-              storageClient.getSetting('quality'),
-              storageClient.getSetting('server'),
-              storageClient.getSetting('onboarding_done_v1'),
-            ]);
+          const [
+            contacts,
+            hist,
+            savedLocalId,
+            theme,
+            alias,
+            quality,
+            server,
+            onboarded,
+            winNotify,
+            appToasts,
+          ] = await Promise.all([
+            storageClient.listContacts(),
+            storageClient.listHistory(200),
+            storageClient.getSetting('local_device_id'),
+            storageClient.getSetting('theme'),
+            storageClient.getSetting('alias'),
+            storageClient.getSetting('quality'),
+            storageClient.getSetting('server'),
+            storageClient.getSetting('onboarding_done_v1'),
+            storageClient.getSetting('windows_notifications'),
+            storageClient.getSetting('in_app_toasts'),
+          ]);
+          const windowsNotifications = winNotify !== 'false';
+          void p2pClient.setWindowsNotifications(windowsNotifications).catch(() => {});
           let resolvedLocalId = savedLocalId;
           if (!isValidDeviceId(resolvedLocalId)) {
             resolvedLocalId = isValidDeviceId(get().localId) ? get().localId : generateLocalId();
@@ -165,6 +199,8 @@ export const useStore = create<State>()(
             alias: alias && alias.trim() ? alias : s.alias,
             quality: quality && VALID_QUALITIES.has(quality) ? quality : s.quality,
             server: server !== null ? server : s.server,
+            windowsNotifications,
+            inAppToasts: appToasts !== 'false',
             onboardingDone: onboarded === 'true' ? true : s.onboardingDone,
             storageHydrated: true,
           }));
@@ -178,7 +214,7 @@ export const useStore = create<State>()(
     }),
     {
       name: 'codedesk-preferences-v2',
-      partialize: ({ localId, theme, devices, history, alias, quality, server, onboardingDone }) => ({
+      partialize: ({
         localId,
         theme,
         devices,
@@ -186,6 +222,19 @@ export const useStore = create<State>()(
         alias,
         quality,
         server,
+        windowsNotifications,
+        inAppToasts,
+        onboardingDone,
+      }) => ({
+        localId,
+        theme,
+        devices,
+        history,
+        alias,
+        quality,
+        server,
+        windowsNotifications,
+        inAppToasts,
         onboardingDone,
       }),
     },

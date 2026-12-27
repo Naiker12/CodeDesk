@@ -421,6 +421,105 @@ impl Renderer {
         buffer.unmap();
         Ok(())
     }
+    /// Offscreen check of the top-left synthetic latency probe marker.
+    /// Reachable ONLY with --test-pattern --measure-latency; never reads real monitor pixels.
+    pub fn verify_probe_marker(&self, probe_id: u16) -> Result<bool, String> {
+        let screen = self.screen.as_ref().ok_or("No hay patrón cargado")?;
+        let target = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Synthetic probe check only"),
+            size: wgpu::Extent3d {
+                width: 64,
+                height: 64,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.config.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 64 * 256,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let view = target.create_view(&Default::default());
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Verify synthetic probe marker"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            let (x, y, w, h) = viewport((64, 64), screen.size);
+            pass.set_viewport(x, y, w, h, 0.0, 1.0);
+            pass.set_pipeline(if screen.i420 {
+                &self.i420_pipeline
+            } else {
+                &self.pipeline
+            });
+            pass.set_bind_group(0, &screen.bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &target,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(256),
+                    rows_per_image: Some(64),
+                },
+            },
+            wgpu::Extent3d {
+                width: 64,
+                height: 64,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.queue.submit(Some(encoder.finish()));
+        let slice = buffer.slice(..);
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = tx.send(result);
+        });
+        self.device.poll(wgpu::Maintain::Wait);
+        rx.recv_timeout(std::time::Duration::from_secs(5))
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+        let data = slice.get_mapped_range();
+        let bgra = match self.config.format {
+            wgpu::TextureFormat::Bgra8UnormSrgb => true,
+            wgpu::TextureFormat::Rgba8UnormSrgb => false,
+            other => {
+                return Err(format!(
+                    "Formato no soportado por la comprobación: {other:?}"
+                ));
+            }
+        };
+        let (vx, vy, vw, vh) = viewport((64, 64), screen.size);
+        let x = (vx + vw * 0.04) as usize;
+        let y = (vy + vh * 0.07) as usize;
+        let actual = &data[y * 256 + x * 4..y * 256 + x * 4 + 4];
+        let matched = crate::metrics::matches_probe_color(actual, probe_id, bgra);
+        drop(data);
+        buffer.unmap();
+        Ok(matched)
+    }
     pub fn clear(&mut self) {
         self.screen = None;
         self.pending_at = None;

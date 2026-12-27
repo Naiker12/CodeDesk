@@ -457,6 +457,89 @@ impl D3d11Renderer {
         }
         Ok(())
     }
+
+    /// Offscreen check of the top-left synthetic latency probe marker.
+    /// Reachable ONLY with --test-pattern --measure-latency; never reads real monitor pixels.
+    pub fn verify_probe_marker(
+        &self,
+        slot_index: usize,
+        expected_key: u64,
+        probe_id: u16,
+    ) -> Result<bool, String> {
+        let pool = self.pool.as_ref().ok_or("No hay pool NV12 abierto")?;
+        let slot = &pool.slots[slot_index];
+        unsafe {
+            let rt_desc = D3D11_TEXTURE2D_DESC {
+                Width: 64,
+                Height: 64,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+            };
+            let st_desc = D3D11_TEXTURE2D_DESC {
+                Usage: D3D11_USAGE_STAGING,
+                BindFlags: 0,
+                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                ..rt_desc
+            };
+            let mut rt = None;
+            let mut st = None;
+            self.device
+                .CreateTexture2D(&rt_desc, None, Some(&mut rt))
+                .map_err(|e| e.to_string())?;
+            self.device
+                .CreateTexture2D(&st_desc, None, Some(&mut st))
+                .map_err(|e| e.to_string())?;
+            let rt = rt.ok_or("RT sonda nulo")?;
+            let st = st.ok_or("Staging sonda nulo")?;
+            let mut rtv = None;
+            self.device
+                .CreateRenderTargetView(&rt, None, Some(&mut rtv))
+                .map_err(|e| e.to_string())?;
+            let rtv = rtv.ok_or("RTV sonda nulo")?;
+            let hr = (Interface::vtable(&slot.mutex).AcquireSync)(
+                Interface::as_raw(&slot.mutex),
+                expected_key,
+                1000,
+            );
+            if hr.0 != 0 {
+                return Err(format!(
+                    "KeyedMutex AcquireSync sonda falló o expiró: 0x{:08x}",
+                    hr.0 as u32
+                ));
+            }
+            self.context
+                .OMSetRenderTargets(Some(&[Some(rtv.clone())]), None);
+            self.context
+                .ClearRenderTargetView(&rtv, &[0.0, 0.0, 0.0, 1.0]);
+            self.draw_nv12_quad(slot, pool.size, (64, 64));
+            self.context.CopyResource(&st, &rt);
+            self.context.Flush();
+            let _ = slot.mutex.ReleaseSync(0);
+
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            self.context
+                .Map(&st, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                .map_err(|e| e.to_string())?;
+            let pitch = mapped.RowPitch as usize;
+            let data = std::slice::from_raw_parts(mapped.pData.cast::<u8>(), pitch * 64);
+            let (vx, vy, vw, vh) = viewport((64, 64), pool.size);
+            let x = (vx + vw * 0.04) as usize;
+            let y = (vy + vh * 0.07) as usize;
+            let pixel = &data[y * pitch + x * 4..y * pitch + x * 4 + 4];
+            let matched = crate::metrics::matches_probe_color(pixel, probe_id, true);
+            self.context.Unmap(&st, 0);
+            Ok(matched)
+        }
+    }
 }
 
 fn find_adapter(factory: &IDXGIFactory2, target_luid: i64) -> Result<IDXGIAdapter1, String> {

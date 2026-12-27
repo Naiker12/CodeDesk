@@ -124,6 +124,9 @@ pub fn encode_request(req: &AgentRequest) -> Result<Vec<u8>, &'static str> {
             if permissions_mask & !ALL_PERMS_MASK != 0 {
                 return Err("Máscara de permisos IPC contiene bits desconocidos");
             }
+            if permissions_mask & PERM_VIEW == 0 {
+                return Err("La sesión elevada requiere permiso de vista (PERM_VIEW)");
+            }
             push_frame(3, &[*monitor, *permissions_mask])
         }
         AgentRequest::SendSas => push_frame(4, &[]),
@@ -150,6 +153,9 @@ pub fn decode_request(frame: &[u8]) -> Result<AgentRequest, &'static str> {
             }
             if permissions_mask & !ALL_PERMS_MASK != 0 {
                 return Err("Máscara de permisos IPC contiene bits desconocidos");
+            }
+            if permissions_mask & PERM_VIEW == 0 {
+                return Err("La sesión elevada requiere permiso de vista (PERM_VIEW)");
             }
             Ok(AgentRequest::RequestElevatedHost {
                 monitor,
@@ -229,6 +235,34 @@ pub fn decode_response(frame: &[u8]) -> Result<AgentResponse, &'static str> {
     }
 }
 
+/// Wraps an encoded IPC frame with a 4-byte LE length prefix for stream/pipe transport.
+pub fn encode_wire_frame(payload: &[u8]) -> Result<Vec<u8>, &'static str> {
+    if payload.len() < 2 || payload.len() > MAX_IPC_FRAME_BYTES {
+        return Err("Tamaño de frame IPC fuera de límite");
+    }
+    let mut out = Vec::with_capacity(4 + payload.len());
+    out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    out.extend_from_slice(payload);
+    Ok(out)
+}
+
+/// Reads a strictly bounded length-prefixed IPC frame before allocating the buffer.
+pub fn read_wire_frame_bounded<R: std::io::Read>(reader: &mut R) -> Result<Vec<u8>, String> {
+    let mut len_buf = [0u8; 4];
+    reader
+        .read_exact(&mut len_buf)
+        .map_err(|e| format!("Error leyendo longitud IPC: {e}"))?;
+    let len = u32::from_le_bytes(len_buf) as usize;
+    if !(2..=MAX_IPC_FRAME_BYTES).contains(&len) {
+        return Err("Longitud de frame IPC inválida o demasiado grande".into());
+    }
+    let mut payload = vec![0u8; len];
+    reader
+        .read_exact(&mut payload)
+        .map_err(|e| format!("Error leyendo cuerpo IPC: {e}"))?;
+    Ok(payload)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -302,5 +336,19 @@ mod tests {
             .is_err()
         );
         assert!(decode_response(&[AGENT_IPC_VERSION, 2, 0b10000, 0]).is_err());
+        assert!(
+            encode_request(&AgentRequest::RequestElevatedHost {
+                monitor: 1,
+                permissions_mask: PERM_INPUT,
+            })
+            .is_err(),
+            "RequestElevatedHost must require PERM_VIEW"
+        );
+        let framed = encode_wire_frame(&encode_request(&AgentRequest::Ping).unwrap()).unwrap();
+        let mut cursor = std::io::Cursor::new(framed);
+        let read_back = read_wire_frame_bounded(&mut cursor).unwrap();
+        assert_eq!(decode_request(&read_back).unwrap(), AgentRequest::Ping);
+        let mut oversized = std::io::Cursor::new(((MAX_IPC_FRAME_BYTES as u32) + 1).to_le_bytes());
+        assert!(read_wire_frame_bounded(&mut oversized).is_err());
     }
 }

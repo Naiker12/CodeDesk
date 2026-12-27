@@ -54,6 +54,20 @@ pub fn detect_input_desktop() -> DesktopKind {
     DesktopKind::Unknown
 }
 
+/// Returns `true` when the active input desktop is Winlogon / UAC secure desktop.
+pub fn is_secure_desktop() -> bool {
+    detect_input_desktop() == DesktopKind::WinlogonSecure
+}
+
+/// Returns the canonical Windows desktop path for a `DesktopKind`.
+pub fn desktop_object_name(kind: DesktopKind) -> Option<&'static str> {
+    match kind {
+        DesktopKind::UserDefault => Some(r"winsta0\default"),
+        DesktopKind::WinlogonSecure => Some(r"winsta0\winlogon"),
+        DesktopKind::Unknown => None,
+    }
+}
+
 #[cfg(windows)]
 pub fn active_console_session_id() -> Option<u32> {
     use windows::Win32::System::RemoteDesktop::WTSGetActiveConsoleSessionId;

@@ -12,10 +12,12 @@ use crate::{
     source::CaptureSource,
 };
 use codedesk_application::{BitrateController, apply_clipboard_text, handle_input};
-use codedesk_domain::{Clipboard, DeviceId, InputCommand, InputInjector, Permissions, Session};
+use codedesk_domain::{Clipboard, InputCommand, InputInjector, Permissions, Session};
 use codedesk_infra_codec::{CodecConfig, EncoderBackend, H264Decoder};
-use codedesk_infra_net::{HostSession, NetConfig, NetStats, ViewerSession};
-use codedesk_protocol::{FrameDecision, KeyframeReason, VideoReorderGuard, WireCodec};
+use codedesk_infra_net::{HostSession, MonitorEvent, NetConfig, NetStats, ViewerSession};
+use codedesk_protocol::{
+    FrameDecision, KeyframeReason, VideoReorderGuard, WireCodec, WireMonitorInfo,
+};
 use std::{
     sync::{
         Arc, Mutex,
@@ -52,9 +54,16 @@ pub struct HostReport {
     pub frames_encoded: u64,
     pub keyframes_encoded: u64,
     pub elapsed_seconds: f64,
+    pub fps_encoded_mean: Option<f64>,
+    pub input_probes_received: u64,
+    pub monitor_switches: u64,
+    pub active_monitor: u8,
+    pub reconnects_accepted: u64,
+    pub input_to_encode: TimingSummary,
     pub input_color_conversion: TimingSummary,
     pub encode: TimingSummary,
     pub net: NetStats,
+    pub path: codedesk_infra_net::PathTelemetry,
     pub error: Option<String>,
 }
 
@@ -125,18 +134,26 @@ impl Clipboard for NoopClipboard {
 
 fn drain_host_controls(
     host: &mut HostSession,
+    cancelled: &AtomicBool,
     session: &Session,
     injector: &mut dyn InputInjector,
     clipboard: &mut dyn Clipboard,
     report: &mut HostReport,
 ) {
     while let Some(cmd) = host.try_recv_input() {
+        if cancelled.load(Ordering::Acquire) {
+            report.input_events_denied += 1;
+            continue;
+        }
         match handle_input(session, injector, &cmd) {
             Ok(()) => report.input_events_applied += 1,
             Err(_) => report.input_events_denied += 1,
         }
     }
     while let Some(text) = host.try_recv_clipboard() {
+        if cancelled.load(Ordering::Acquire) {
+            continue;
+        }
         if apply_clipboard_text(session, clipboard, &text).is_ok() {
             report.clipboard_events_applied += 1;
         }
@@ -161,6 +178,105 @@ fn drain_host_controls(
                 report.file_transfer_errors.push(err);
             }
         }
+    }
+}
+
+fn alternate_synthetic_size(primary: (u32, u32)) -> (u32, u32) {
+    if primary == (1280, 720) {
+        (960, 540)
+    } else {
+        (1280, 720)
+    }
+}
+
+fn available_monitors(options: &Options) -> Vec<WireMonitorInfo> {
+    if options.test_pattern {
+        let s1 = options.pattern_size;
+        let s2 = alternate_synthetic_size(s1);
+        return vec![
+            WireMonitorInfo {
+                index: 1,
+                width: s1.0,
+                height: s1.1,
+                name: "Patrón 1".into(),
+            },
+            WireMonitorInfo {
+                index: 2,
+                width: s2.0,
+                height: s2.1,
+                name: "Patrón 2".into(),
+            },
+        ];
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(list) = codedesk_infra_capture::list_monitors() {
+            return list
+                .into_iter()
+                .take(codedesk_protocol::MAX_MONITORS_LIST)
+                .map(|m| {
+                    let mut name = m.name;
+                    while name.len() > codedesk_protocol::MAX_MONITOR_NAME_BYTES {
+                        name.pop();
+                    }
+                    WireMonitorInfo {
+                        index: m.index as u8,
+                        width: m.width,
+                        height: m.height,
+                        name,
+                    }
+                })
+                .collect();
+        }
+    }
+    Vec::new()
+}
+
+fn make_host_injector(
+    options: &Options,
+    granted_input: bool,
+    monitor_index: usize,
+) -> Result<Box<dyn InputInjector>, String> {
+    if !options.test_pattern && granted_input {
+        #[cfg(windows)]
+        {
+            return Ok(Box::new(
+                codedesk_infra_input::WindowsInputInjector::for_monitor(monitor_index)?,
+            ));
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = monitor_index;
+            return Ok(Box::new(NoopInput));
+        }
+    }
+    Ok(Box::new(NoopInput))
+}
+
+fn synthetic_size_for_monitor(primary: (u32, u32), monitor_index: usize) -> (u32, u32) {
+    if monitor_index == 2 {
+        alternate_synthetic_size(primary)
+    } else {
+        primary
+    }
+}
+
+fn local_peer_info(options: &Options) -> codedesk_infra_net::WirePeerInfo {
+    let os = options.peer_os.clone().unwrap_or_else(|| {
+        if cfg!(windows) {
+            "Windows".into()
+        } else if cfg!(target_os = "macos") {
+            "macOS".into()
+        } else if cfg!(target_os = "linux") {
+            "Linux".into()
+        } else {
+            "Otro".into()
+        }
+    });
+    codedesk_infra_net::WirePeerInfo {
+        name: options.peer_name.clone().unwrap_or_default(),
+        os,
+        device_id: options.peer_id.clone().unwrap_or_default(),
     }
 }
 
@@ -189,27 +305,14 @@ pub fn run_host(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
         max_fps: options.fps,
         bitrate_kbps: options.bitrate_kbps,
         permissions,
+        local_peer_info: codedesk_infra_net::WirePeerInfo::default(),
     };
     let mut host = HostSession::bind(net_cfg, otp)?;
     let ticket = host.ticket()?;
     if let Some(path) = &options.ticket_file {
         std::fs::write(path, &ticket)?;
     }
-    let rendezvous_reg = match (&options.rendezvous, &options.device_id) {
-        (Some(url), Some(id)) => {
-            // Fresh CSPRNG owner token (120 bits) — never logged or persisted in reports.
-            let owner_token = format!(
-                "{}{}{}",
-                codedesk_infra_crypto::generate_otp()?,
-                codedesk_infra_crypto::generate_otp()?,
-                codedesk_infra_crypto::generate_otp()?
-            );
-            codedesk_infra_net::rendezvous::register_id(url, id, &ticket, &owner_token)?;
-            eprintln!("Registrado en rendezvous {url} con ID {id}");
-            Some((url.clone(), id.clone(), owner_token))
-        }
-        _ => None,
-    };
+    let rendezvous_reg = crate::host_presence::start(options, &ticket)?;
     println!("CODEDESK_TICKET={ticket}");
     if options.allow_input {
         eprintln!(
@@ -219,290 +322,545 @@ pub fn run_host(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("CodeDesk host listo (solo ver, iroh + SPAKE2). Esperando conexión...");
     }
 
-    let accept_timeout = Duration::from_secs(options.duration_seconds.unwrap_or(60).max(10));
+    let accept_timeout = options.accept_timeout_seconds.map(Duration::from_secs);
+    let reconnect_grace_secs =
+        options
+            .reconnect_grace_seconds
+            .unwrap_or(if options.duration_seconds.is_some() {
+                0
+            } else {
+                120
+            });
+    let mut guard = crate::host_guard::HostGuard::new(options.test_consent)?;
+    let cancelled = guard.stopped.clone();
+    let mut active_monitor = options.monitor.unwrap_or(1);
     let mut report = HostReport {
         role: "iroh-host".into(),
         endpoint_id: host.endpoint_id(),
         zero_copy_gpu: options.codec == CodecMode::H264Hardware && cfg!(windows),
+        active_monitor: active_monitor as u8,
         ..Default::default()
     };
 
     let result = (|| -> Result<(), String> {
-        let info = host.accept_viewer(accept_timeout)?;
-        report.auth_ok = true;
-        report.peer_id = Some(info.peer_id.clone());
-        report.negotiated_codec = Some(info.codec.label().into());
-        report.granted_input = info.granted_perms.input;
-        report.granted_clipboard = info.granted_perms.clipboard;
-        report.granted_files = info.granted_perms.files;
-        report.granted_audio = info.granted_perms.audio;
-
-        let local_id = DeviceId::parse("482917305").map_err(|e| e.to_string())?;
-        let peer_id = DeviceId::parse("731204556").map_err(|e| e.to_string())?;
-        let mut session =
-            Session::request(&local_id, peer_id, info.granted_perms).map_err(|e| e.to_string())?;
-        session.authenticate().map_err(|e| e.to_string())?;
-        session
-            .accept(info.granted_perms)
-            .map_err(|e| e.to_string())?;
-
-        if info.granted_perms.files {
-            if let Some(dir) = &options.receive_dir {
-                let peer_for_files = DeviceId::parse("731204556").map_err(|e| e.to_string())?;
-                let mut file_session =
-                    Session::request(&local_id, peer_for_files, info.granted_perms)
-                        .map_err(|e| e.to_string())?;
-                file_session.authenticate().map_err(|e| e.to_string())?;
-                file_session
-                    .accept(info.granted_perms)
-                    .map_err(|e| e.to_string())?;
-                host.start_file_receiver(file_session, dir.clone())?;
-                eprintln!("Recepción de archivos activa en {}", dir.display());
-            }
-        }
-
-        // Never inject real OS mouse/keyboard during synthetic test-pattern runs.
-        let mut injector: Box<dyn InputInjector> =
-            if !options.test_pattern && info.granted_perms.input {
-                #[cfg(windows)]
-                {
-                    Box::new(codedesk_infra_input::WindowsInputInjector::for_monitor(
-                        options.monitor.unwrap_or(1),
-                    )?)
-                }
-                #[cfg(not(windows))]
-                {
-                    Box::new(NoopInput)
-                }
-            } else {
-                Box::new(NoopInput)
-            };
-        let mut clipboard: Box<dyn Clipboard> =
-            if !options.test_pattern && info.granted_perms.clipboard {
-                #[cfg(windows)]
-                {
-                    Box::new(codedesk_infra_input::WindowsClipboard)
-                }
-                #[cfg(not(windows))]
-                {
-                    Box::new(NoopClipboard::default())
-                }
-            } else {
-                Box::new(NoopClipboard::default())
-            };
-
-        eprintln!(
-            "Peer autenticado: {} · códec={} · input={} · clipboard={}",
-            info.peer_id,
-            info.codec.label(),
-            info.granted_perms.input,
-            info.granted_perms.clipboard
-        );
-        let audio_stop = Arc::new(AtomicBool::new(false));
-        let audio_task = spawn_host_audio_tx(
-            &host,
-            info.granted_perms,
-            !options.test_pattern,
-            audio_stop.clone(),
-        );
-        let config = CodecConfig {
-            bitrate_kbps: info.bitrate_kbps,
-            fps: info.fps,
-        };
+        let mut info = host.accept_viewer_with_consent(accept_timeout, &mut guard, &cancelled)?;
+        crate::host_presence::event(serde_json::json!({"event": "connected"}));
         let mut convert_t = Timing::default();
         let mut encode_t = Timing::default();
+        let mut input_to_encode_t = Timing::default();
         let stream_started = Instant::now();
-        let mut bitrate_ctrl = BitrateController::new(info.bitrate_kbps, stream_started);
-        report.final_bitrate_kbps = info.bitrate_kbps;
         let max_duration = options.duration_seconds.map(Duration::from_secs);
 
-        #[cfg(windows)]
-        if info.codec == WireCodec::H264Hardware {
-            let mut d3d = codedesk_infra_codec::d3d11_codec::D3d11VideoSession::new(config)?;
-            let wake = thread::current();
-            let mut gpu_cap = if !options.test_pattern {
-                Some(codedesk_infra_capture::start_monitor_gpu(
-                    options.monitor.unwrap_or(1),
-                    &d3d.device,
-                    move || wake.unpark(),
-                )?)
-            } else {
-                None
-            };
-            let mut gpu_pat = if options.test_pattern {
-                Some(crate::gpu_pipeline::GpuPatternSource::new(
-                    &d3d.device,
-                    config.fps,
-                    options.pattern_size,
-                )?)
-            } else {
-                None
-            };
-            let origin = Instant::now();
-            while !host.is_closed() && max_duration.is_none_or(|d| stream_started.elapsed() < d) {
-                drain_host_controls(
-                    &mut host,
-                    &session,
-                    injector.as_mut(),
-                    clipboard.as_mut(),
-                    &mut report,
-                );
-                let net_snap = host.stats();
-                if let Some(next_kbps) = bitrate_ctrl.update(
-                    Instant::now(),
-                    net_snap.frames_dropped_backpressure,
-                    net_snap.keyframe_requests_received,
-                ) {
-                    if d3d.set_bitrate(next_kbps).is_ok() {
-                        report.final_bitrate_kbps = next_kbps;
-                        report.bitrate_adjustments += 1;
-                    }
+        loop {
+            report.auth_ok = true;
+            report.peer_id = Some(info.peer_id.clone());
+            report.negotiated_codec = Some(info.codec.label().into());
+            report.granted_input = info.granted_perms.input;
+            report.granted_clipboard = info.granted_perms.clipboard;
+            report.granted_files = info.granted_perms.files;
+            report.granted_audio = info.granted_perms.audio;
+            report.final_bitrate_kbps = info.bitrate_kbps;
+
+            if reconnect_grace_secs > 0 {
+                let _ = host.issue_reconnect_grant(Duration::from_secs(reconnect_grace_secs));
+            }
+            let monitors = available_monitors(options);
+            if !monitors.is_empty() {
+                let _ = host.send_monitor_list(active_monitor as u8, monitors.clone());
+            }
+
+            let local_id = host.endpoint_id();
+            let mut session =
+                Session::request_authenticated(&local_id, &info.peer_id, info.granted_perms)
+                    .map_err(|e| e.to_string())?;
+            session.authenticate().map_err(|e| e.to_string())?;
+            session
+                .accept(info.granted_perms)
+                .map_err(|e| e.to_string())?;
+
+            if info.granted_perms.files {
+                if let Some(dir) = &options.receive_dir {
+                    let mut file_session = Session::request_authenticated(
+                        &local_id,
+                        &info.peer_id,
+                        info.granted_perms,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    file_session.authenticate().map_err(|e| e.to_string())?;
+                    file_session
+                        .accept(info.granted_perms)
+                        .map_err(|e| e.to_string())?;
+                    host.start_file_receiver(file_session, dir.clone())?;
+                    eprintln!("Recepción de archivos activa en {}", dir.display());
                 }
-                if host.poll_keyframe_request().is_some() {
-                    d3d.request_keyframe();
-                }
-                let frame = if let Some(cap) = gpu_cap.as_mut() {
-                    match cap.take_latest()? {
-                        Some(f) => {
-                            Some((f.texture.clone(), f.width, f.height, f.captured_at, Some(f)))
-                        }
-                        None => {
-                            if cap.is_finished() {
-                                return Err("La fuente de captura se cerró".into());
-                            }
-                            thread::park_timeout(Duration::from_millis(20));
-                            continue;
-                        }
+            }
+
+            // Never inject real OS mouse/keyboard during synthetic test-pattern runs.
+            let mut injector =
+                make_host_injector(options, info.granted_perms.input, active_monitor)?;
+            let mut clipboard: Box<dyn Clipboard> =
+                if !options.test_pattern && info.granted_perms.clipboard {
+                    #[cfg(windows)]
+                    {
+                        Box::new(codedesk_infra_input::WindowsClipboard)
                     }
-                } else if let Some(pat) = gpu_pat.as_mut() {
-                    let (at, _, _) = pat.next_frame(&d3d.context);
-                    Some((pat.texture.clone(), pat.size.0, pat.size.1, at, None))
+                    #[cfg(not(windows))]
+                    {
+                        Box::new(NoopClipboard::default())
+                    }
+                } else {
+                    Box::new(NoopClipboard::default())
+                };
+
+            eprintln!(
+                "Peer autenticado: {} · códec={} · input={} · clipboard={}",
+                info.peer_id,
+                info.codec.label(),
+                info.granted_perms.input,
+                info.granted_perms.clipboard
+            );
+            let audio_stop = Arc::new(AtomicBool::new(false));
+            let audio_task = spawn_host_audio_tx(
+                &host,
+                info.peer_id.clone(),
+                cancelled.clone(),
+                info.granted_perms,
+                !options.test_pattern,
+                audio_stop.clone(),
+            );
+            let config = CodecConfig {
+                bitrate_kbps: info.bitrate_kbps,
+                fps: info.fps,
+            };
+            let mut last_path_sample = Instant::now();
+            let mut bitrate_ctrl = BitrateController::new(info.bitrate_kbps, Instant::now());
+            report.path = host.path_telemetry();
+
+            let mut used_hw = false;
+            #[cfg(windows)]
+            if info.codec == WireCodec::H264Hardware {
+                used_hw = true;
+                let mut d3d = codedesk_infra_codec::d3d11_codec::D3d11VideoSession::new(config)?;
+                let wake = thread::current();
+                let mut gpu_cap = if !options.test_pattern {
+                    let w = wake.clone();
+                    Some(codedesk_infra_capture::start_monitor_gpu(
+                        active_monitor,
+                        &d3d.device,
+                        move || w.unpark(),
+                    )?)
                 } else {
                     None
                 };
-                let Some((src, width, height, captured_at, guard)) = frame else {
-                    break;
+                let mut gpu_pat = if options.test_pattern {
+                    Some(crate::gpu_pipeline::GpuPatternSource::new(
+                        &d3d.device,
+                        config.fps,
+                        synthetic_size_for_monitor(options.pattern_size, active_monitor),
+                    )?)
+                } else {
+                    None
                 };
-                let nv12 = d3d.convert_to_nv12(&src, width, height)?;
-                drop(guard);
-                let ts = captured_at.saturating_duration_since(origin).as_millis() as u64;
-                let packet = d3d.encode_nv12(&nv12, width, height, ts)?;
-                report.encoder_backend = d3d.encoder_name.clone();
-                convert_t.record(d3d.conversion_ms);
-                encode_t.record(d3d.encode_ms);
-                report.frames_encoded += 1;
-                report.keyframes_encoded += u64::from(packet.keyframe);
-                report.compressed_packet_bytes_copied += packet.bytes.len() as u64;
-                if host.send_video(&packet, info.codec).is_err() {
-                    break;
+                let origin = Instant::now();
+                while !cancelled.load(Ordering::Acquire)
+                    && !host.is_closed()
+                    && max_duration.is_none_or(|d| stream_started.elapsed() < d)
+                {
+                    drain_host_controls(
+                        &mut host,
+                        &cancelled,
+                        &session,
+                        injector.as_mut(),
+                        clipboard.as_mut(),
+                        &mut report,
+                    );
+                    if let Some(target_idx) = host.try_recv_monitor_switch() {
+                        let avail = available_monitors(options);
+                        let target_info = avail.iter().find(|m| m.index == target_idx).cloned();
+                        if let Some(mon) = target_info {
+                            let switch_res: Result<(), String> = if options.test_pattern {
+                                let new_size = synthetic_size_for_monitor(
+                                    options.pattern_size,
+                                    target_idx as usize,
+                                );
+                                match crate::gpu_pipeline::GpuPatternSource::new(
+                                    &d3d.device,
+                                    config.fps,
+                                    new_size,
+                                ) {
+                                    Ok(new_pat) => {
+                                        gpu_pat = Some(new_pat);
+                                        Ok(())
+                                    }
+                                    Err(e) => Err(e),
+                                }
+                            } else {
+                                let w = wake.clone();
+                                match codedesk_infra_capture::start_monitor_gpu(
+                                    target_idx as usize,
+                                    &d3d.device,
+                                    move || w.unpark(),
+                                ) {
+                                    Ok(new_cap) => {
+                                        if let Some(mut old) = gpu_cap.replace(new_cap) {
+                                            let _ = old.stop();
+                                        }
+                                        Ok(())
+                                    }
+                                    Err(e) => Err(e),
+                                }
+                            };
+                            match switch_res {
+                                Ok(()) => {
+                                    active_monitor = target_idx as usize;
+                                    report.active_monitor = target_idx;
+                                    report.monitor_switches += 1;
+                                    if let Ok(new_inj) = make_host_injector(
+                                        options,
+                                        info.granted_perms.input,
+                                        active_monitor,
+                                    ) {
+                                        injector = new_inj;
+                                    }
+                                    d3d.request_keyframe();
+                                    let _ = host.send_monitor_changed(
+                                        target_idx,
+                                        mon.width,
+                                        mon.height,
+                                        true,
+                                        String::new(),
+                                    );
+                                }
+                                Err(err) => {
+                                    let _ = host.send_monitor_changed(
+                                        active_monitor as u8,
+                                        0,
+                                        0,
+                                        false,
+                                        err,
+                                    );
+                                }
+                            }
+                        } else {
+                            let _ = host.send_monitor_changed(
+                                active_monitor as u8,
+                                0,
+                                0,
+                                false,
+                                format!("Monitor {target_idx} no disponible"),
+                            );
+                        }
+                    }
+                    let net_snap = host.stats();
+                    if let Some(next_kbps) = bitrate_ctrl.update(
+                        Instant::now(),
+                        net_snap.frames_dropped_backpressure,
+                        net_snap.keyframe_requests_received,
+                    ) {
+                        if d3d.set_bitrate(next_kbps).is_ok() {
+                            report.final_bitrate_kbps = next_kbps;
+                            report.bitrate_adjustments += 1;
+                        }
+                    }
+                    if host.poll_keyframe_request().is_some() {
+                        d3d.request_keyframe();
+                    }
+                    if last_path_sample.elapsed() >= Duration::from_millis(500) {
+                        last_path_sample = Instant::now();
+                        report.path = host.path_telemetry();
+                    }
+                    let mut pending_probe = None;
+                    let frame = if let Some(cap) = gpu_cap.as_mut() {
+                        match cap.take_latest()? {
+                            Some(f) => {
+                                pending_probe = host.poll_latency_probe();
+                                Some((f.texture.clone(), f.width, f.height, f.captured_at, Some(f)))
+                            }
+                            None => {
+                                if cap.is_finished() {
+                                    return Err("La fuente de captura se cerró".into());
+                                }
+                                thread::park_timeout(Duration::from_millis(20));
+                                continue;
+                            }
+                        }
+                    } else if let Some(pat) = gpu_pat.as_mut() {
+                        let (at, _, _) = pat.next_frame(&d3d.context);
+                        pending_probe = host.poll_latency_probe();
+                        if let Some((probe_id, _)) = pending_probe {
+                            pat.set_probe_marker(&d3d.context, probe_id);
+                        }
+                        Some((pat.texture.clone(), pat.size.0, pat.size.1, at, None))
+                    } else {
+                        None
+                    };
+                    let Some((src, width, height, captured_at, guard_frame)) = frame else {
+                        break;
+                    };
+                    let nv12 = d3d.convert_to_nv12(&src, width, height)?;
+                    drop(guard_frame);
+                    let ts = captured_at.saturating_duration_since(origin).as_millis() as u64;
+                    let packet = d3d.encode_nv12(&nv12, width, height, ts)?;
+                    if let Some((_, recv_at)) = pending_probe {
+                        input_to_encode_t.record(recv_at.elapsed().as_secs_f64() * 1000.0);
+                    }
+                    report.encoder_backend = d3d.encoder_name.clone();
+                    convert_t.record(d3d.conversion_ms);
+                    encode_t.record(d3d.encode_ms);
+                    report.frames_encoded += 1;
+                    report.keyframes_encoded += u64::from(packet.keyframe);
+                    report.compressed_packet_bytes_copied += packet.bytes.len() as u64;
+                    let probe_id = pending_probe.map_or(0, |(id, _)| id);
+                    if cancelled.load(Ordering::Acquire) {
+                        break;
+                    }
+                    match host.send_video_with_probe(&packet, info.codec, probe_id) {
+                        Ok(Some(_)) => {}
+                        Ok(None) => {
+                            if let Some(p) = pending_probe {
+                                host.restore_latency_probe(p);
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                if let Some(mut cap) = gpu_cap.take() {
+                    cap.stop()?;
                 }
             }
-            if let Some(mut cap) = gpu_cap.take() {
-                cap.stop()?;
+
+            if !used_hw {
+                let mut encoder = EncoderBackend::new(config, false)?;
+                let wake = thread::current();
+                let mut source = CaptureSource::start(
+                    options.test_pattern,
+                    active_monitor,
+                    config.fps,
+                    synthetic_size_for_monitor(options.pattern_size, active_monitor),
+                    {
+                        let w = wake.clone();
+                        move || w.unpark()
+                    },
+                )?;
+                let origin = Instant::now();
+                while !cancelled.load(Ordering::Acquire)
+                    && !host.is_closed()
+                    && max_duration.is_none_or(|d| stream_started.elapsed() < d)
+                {
+                    drain_host_controls(
+                        &mut host,
+                        &cancelled,
+                        &session,
+                        injector.as_mut(),
+                        clipboard.as_mut(),
+                        &mut report,
+                    );
+                    if let Some(target_idx) = host.try_recv_monitor_switch() {
+                        let avail = available_monitors(options);
+                        if let Some(mon) = avail.iter().find(|m| m.index == target_idx).cloned() {
+                            let new_size = synthetic_size_for_monitor(
+                                options.pattern_size,
+                                target_idx as usize,
+                            );
+                            let w = wake.clone();
+                            match CaptureSource::start(
+                                options.test_pattern,
+                                target_idx as usize,
+                                config.fps,
+                                new_size,
+                                move || w.unpark(),
+                            ) {
+                                Ok(new_src) => {
+                                    let _ = source.stop();
+                                    source = new_src;
+                                    active_monitor = target_idx as usize;
+                                    report.active_monitor = target_idx;
+                                    report.monitor_switches += 1;
+                                    if let Ok(new_inj) = make_host_injector(
+                                        options,
+                                        info.granted_perms.input,
+                                        active_monitor,
+                                    ) {
+                                        injector = new_inj;
+                                    }
+                                    encoder.request_keyframe();
+                                    let _ = host.send_monitor_changed(
+                                        target_idx,
+                                        mon.width,
+                                        mon.height,
+                                        true,
+                                        String::new(),
+                                    );
+                                }
+                                Err(err) => {
+                                    let _ = host.send_monitor_changed(
+                                        active_monitor as u8,
+                                        0,
+                                        0,
+                                        false,
+                                        err,
+                                    );
+                                }
+                            }
+                        } else {
+                            let _ = host.send_monitor_changed(
+                                active_monitor as u8,
+                                0,
+                                0,
+                                false,
+                                format!("Monitor {target_idx} no disponible"),
+                            );
+                        }
+                    }
+                    let net_snap = host.stats();
+                    if let Some(next_kbps) = bitrate_ctrl.update(
+                        Instant::now(),
+                        net_snap.frames_dropped_backpressure,
+                        net_snap.keyframe_requests_received,
+                    ) {
+                        if encoder.set_bitrate(next_kbps).is_ok() {
+                            report.final_bitrate_kbps = next_kbps;
+                            report.bitrate_adjustments += 1;
+                        }
+                    }
+                    if host.poll_keyframe_request().is_some() {
+                        encoder.request_keyframe();
+                    }
+                    if last_path_sample.elapsed() >= Duration::from_millis(500) {
+                        last_path_sample = Instant::now();
+                        report.path = host.path_telemetry();
+                    }
+                    let pending_probe = host.poll_latency_probe();
+                    let Some(mut frame) = source.take() else {
+                        if let Some(p) = pending_probe {
+                            host.restore_latency_probe(p);
+                        }
+                        if source.is_finished() {
+                            return Err("La fuente de captura se cerró".into());
+                        }
+                        thread::park_timeout(Duration::from_millis(20));
+                        continue;
+                    };
+                    if options.test_pattern {
+                        if let Some((probe_id, _)) = pending_probe {
+                            crate::metrics::paint_probe_marker_rgba(
+                                &mut frame.pixels.rgba,
+                                frame.pixels.width,
+                                frame.pixels.height,
+                                probe_id,
+                            );
+                        }
+                    }
+                    let ts = frame
+                        .captured_at
+                        .saturating_duration_since(origin)
+                        .as_millis() as u64;
+                    let packet = encoder.encode(&frame.pixels, ts)?;
+                    if let Some((_, recv_at)) = pending_probe {
+                        if packet.is_some() {
+                            input_to_encode_t.record(recv_at.elapsed().as_secs_f64() * 1000.0);
+                        }
+                    }
+                    source.recycle(frame);
+                    report.encoder_backend = encoder.name();
+                    convert_t.record(encoder.conversion_ms());
+                    encode_t.record(encoder.encode_ms());
+                    let Some(packet) = packet else {
+                        if let Some(p) = pending_probe {
+                            host.restore_latency_probe(p);
+                        }
+                        continue;
+                    };
+                    report.frames_encoded += 1;
+                    report.keyframes_encoded += u64::from(packet.keyframe);
+                    report.cpu_frame_copies += 2;
+                    report.compressed_packet_bytes_copied += packet.bytes.len() as u64;
+                    let probe_id = pending_probe.map_or(0, |(id, _)| id);
+                    if cancelled.load(Ordering::Acquire) {
+                        break;
+                    }
+                    match host.send_video_with_probe(&packet, info.codec, probe_id) {
+                        Ok(Some(_)) => {}
+                        Ok(None) => {
+                            if let Some(p) = pending_probe {
+                                host.restore_latency_probe(p);
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                source.stop()?;
             }
+
+            let _ = session.close();
             drain_host_controls(
                 &mut host,
+                &cancelled,
                 &session,
                 injector.as_mut(),
                 clipboard.as_mut(),
                 &mut report,
             );
-            let _ = session.close();
             audio_stop.store(true, Ordering::Release);
             if let Some(t) = audio_task {
                 let _ = t.join();
             }
-            report.input_color_conversion = convert_t.summary();
-            report.encode = encode_t.summary();
-            return Ok(());
+            report.path = host.path_telemetry();
+
+            let allow_reconnect = host.is_closed()
+                && !host.received_bye()
+                && !cancelled.load(Ordering::Acquire)
+                && reconnect_grace_secs > 0
+                && max_duration.is_none_or(|d| stream_started.elapsed() < d);
+            if allow_reconnect {
+                guard.set_reconnecting(&info.peer_id, reconnect_grace_secs);
+                host.prepare_for_reconnect();
+                match host.accept_viewer_with_consent(
+                    Some(Duration::from_secs(reconnect_grace_secs)),
+                    &mut guard,
+                    &cancelled,
+                ) {
+                    Ok(next_info) => {
+                        info = next_info;
+                        report.reconnects_accepted += 1;
+                        continue;
+                    }
+                    Err(err) => {
+                        host.clear_reconnect_grant();
+                        if !cancelled.load(Ordering::Acquire) {
+                            eprintln!("Ventana de reconexión finalizada: {err}");
+                        }
+                        break;
+                    }
+                }
+            }
+            if cancelled.load(Ordering::Acquire) {
+                host.close();
+            }
+            break;
         }
 
-        let mut encoder = EncoderBackend::new(config, false)?;
-        let wake = thread::current();
-        let mut source = CaptureSource::start(
-            options.test_pattern,
-            options.monitor.unwrap_or(1),
-            config.fps,
-            options.pattern_size,
-            move || wake.unpark(),
-        )?;
-        let origin = Instant::now();
-        while !host.is_closed() && max_duration.is_none_or(|d| stream_started.elapsed() < d) {
-            drain_host_controls(
-                &mut host,
-                &session,
-                injector.as_mut(),
-                clipboard.as_mut(),
-                &mut report,
-            );
-            let net_snap = host.stats();
-            if let Some(next_kbps) = bitrate_ctrl.update(
-                Instant::now(),
-                net_snap.frames_dropped_backpressure,
-                net_snap.keyframe_requests_received,
-            ) {
-                if encoder.set_bitrate(next_kbps).is_ok() {
-                    report.final_bitrate_kbps = next_kbps;
-                    report.bitrate_adjustments += 1;
-                }
-            }
-            if host.poll_keyframe_request().is_some() {
-                encoder.request_keyframe();
-            }
-            let Some(frame) = source.take() else {
-                if source.is_finished() {
-                    return Err("La fuente de captura se cerró".into());
-                }
-                thread::park_timeout(Duration::from_millis(20));
-                continue;
-            };
-            let ts = frame
-                .captured_at
-                .saturating_duration_since(origin)
-                .as_millis() as u64;
-            let packet = encoder.encode(&frame.pixels, ts)?;
-            source.recycle(frame);
-            report.encoder_backend = encoder.name();
-            convert_t.record(encoder.conversion_ms());
-            encode_t.record(encoder.encode_ms());
-            let Some(packet) = packet else {
-                continue;
-            };
-            report.frames_encoded += 1;
-            report.keyframes_encoded += u64::from(packet.keyframe);
-            report.cpu_frame_copies += 2;
-            report.compressed_packet_bytes_copied += packet.bytes.len() as u64;
-            if host.send_video(&packet, info.codec).is_err() {
-                break;
-            }
+        let stream_secs = stream_started.elapsed().as_secs_f64();
+        if stream_secs > 0.0 && report.frames_encoded > 0 {
+            report.fps_encoded_mean = Some(report.frames_encoded as f64 / stream_secs);
         }
-        source.stop()?;
-        drain_host_controls(
-            &mut host,
-            &session,
-            injector.as_mut(),
-            clipboard.as_mut(),
-            &mut report,
-        );
-        let _ = session.close();
-        audio_stop.store(true, Ordering::Release);
-        if let Some(t) = audio_task {
-            let _ = t.join();
-        }
+        report.input_to_encode = input_to_encode_t.summary();
         report.input_color_conversion = convert_t.summary();
         report.encode = encode_t.summary();
         Ok(())
     })();
 
     if let Err(err) = result {
-        report.error = Some(err);
+        if !cancelled.load(Ordering::Acquire) {
+            report.error = Some(err);
+        }
     }
     thread::sleep(Duration::from_millis(120));
     report.net = host.stats();
+    report.input_probes_received = report.net.input_probes_received;
     host.close();
-    if let Some((url, id, owner_token)) = rendezvous_reg {
-        codedesk_infra_net::rendezvous::unregister_id(&url, &id, &owner_token);
-    }
+    crate::host_presence::event(serde_json::json!({"event": "stopped"}));
+    drop(rendezvous_reg);
     report.elapsed_seconds = started.elapsed().as_secs_f64();
     let json = serde_json::to_string_pretty(&report)?;
     println!("{json}");
@@ -546,6 +904,8 @@ fn requested_perms(options: &Options) -> Permissions {
 #[cfg(windows)]
 fn spawn_host_audio_tx(
     host: &HostSession,
+    peer_id: String,
+    cancelled: Arc<AtomicBool>,
     granted: Permissions,
     enabled: bool,
     stop: Arc<AtomicBool>,
@@ -554,6 +914,7 @@ fn spawn_host_audio_tx(
         return None;
     }
     let sender = host.audio_sender().ok()?;
+    let local_id = host.endpoint_id();
     thread::Builder::new()
         .name("codedesk-audio-tx".into())
         .spawn(move || {
@@ -561,15 +922,8 @@ fn spawn_host_audio_tx(
                 AudioCapturer, AudioCodec, ImaAdpcmCodec, guard_audio_frame,
                 wasapi::WasapiLoopbackCapturer,
             };
-            let local_id = match DeviceId::parse("482917305") {
-                Ok(id) => id,
-                Err(_) => return,
-            };
-            let peer_id = match DeviceId::parse("731204556") {
-                Ok(id) => id,
-                Err(_) => return,
-            };
-            let Ok(mut session) = Session::request(&local_id, peer_id, granted) else {
+            let Ok(mut session) = Session::request_authenticated(&local_id, &peer_id, granted)
+            else {
                 return;
             };
             if session.authenticate().is_err() || session.accept(granted).is_err() {
@@ -595,7 +949,7 @@ fn spawn_host_audio_tx(
             let mut adpcm = ImaAdpcmCodec::default();
             let origin = Instant::now();
             let mut seq = 1u32;
-            while !stop.load(Ordering::Acquire) {
+            while !stop.load(Ordering::Acquire) && !cancelled.load(Ordering::Acquire) {
                 match capturer.next_frame() {
                     Ok(Some(frame)) => {
                         if guard_audio_frame(&session, &frame).is_err() {
@@ -647,6 +1001,8 @@ fn spawn_host_audio_tx(
 #[cfg(not(windows))]
 fn spawn_host_audio_tx(
     _: &HostSession,
+    _: String,
+    _: Arc<AtomicBool>,
     _: Permissions,
     _: bool,
     _: Arc<AtomicBool>,
@@ -748,16 +1104,144 @@ struct RemoteStats {
     decode: Timing,
     decoder_backend: String,
     net: NetStats,
+    path: codedesk_infra_net::PathTelemetry,
     gaps_detected: u64,
     stale_dropped: u64,
     awaiting_idr_dropped: u64,
     error: Option<String>,
 }
 
+fn tick_viewer_telemetry(
+    viewer: &mut ViewerSession,
+    stats: &Arc<Mutex<RemoteStats>>,
+    latency: &Arc<Mutex<crate::metrics::LatencyTracker>>,
+    last_ping: &mut Option<Instant>,
+    last_path: &mut Option<Instant>,
+    last_input_probe: &mut Option<Instant>,
+    probe_interval: Option<Duration>,
+) {
+    let now = Instant::now();
+    while let Some(pong) = viewer.try_recv_latency_pong() {
+        latency
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .on_pong(pong, now);
+    }
+    if last_ping.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(1)) {
+        let (id, sent_at_us) = latency
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .next_ping(now);
+        let _ = viewer.send_latency_ping(id, sent_at_us);
+        *last_ping = Some(now);
+    }
+    if last_path.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(500)) {
+        let snap = viewer.path_telemetry();
+        if let Some(rtt_ms) = snap.quic_rtt_ms {
+            latency
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .record_quic_rtt_ms(rtt_ms);
+        }
+        stats.lock().unwrap_or_else(|p| p.into_inner()).path = snap;
+        *last_path = Some(now);
+    }
+    if let Some(interval) = probe_interval {
+        if last_input_probe.is_none_or(|t| now.saturating_duration_since(t) >= interval) {
+            let probe_id = latency
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .next_input_probe(now);
+            if let Some(id) = probe_id {
+                let _ = viewer.send_input_probe(id);
+            }
+            *last_input_probe = Some(now);
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SessionUiState {
+    pub granted_input: bool,
+    pub granted_clipboard: bool,
+    pub active_monitor: u8,
+    pub monitors: Vec<WireMonitorInfo>,
+    pub monitor_switches: u64,
+    pub reconnecting: Option<(u32, u32)>,
+    pub reconnects_succeeded: u64,
+}
+impl SessionUiState {
+    pub fn next_monitor_index(&self) -> Option<u8> {
+        if self.monitors.len() < 2 {
+            return None;
+        }
+        let pos = self
+            .monitors
+            .iter()
+            .position(|m| m.index == self.active_monitor)
+            .unwrap_or(0);
+        Some(self.monitors[(pos + 1) % self.monitors.len()].index)
+    }
+    pub fn monitor_label(&self) -> String {
+        if self.monitors.len() >= 2 {
+            format!("Mon {}/{}", self.active_monitor.max(1), self.monitors.len())
+        } else {
+            format!("Mon {}", self.active_monitor.max(1))
+        }
+    }
+}
+
+fn drain_viewer_monitor_events(viewer: &mut ViewerSession, ui_state: &Arc<Mutex<SessionUiState>>) {
+    while let Some(ev) = viewer.try_recv_monitor_event() {
+        let mut st = ui_state.lock().unwrap_or_else(|p| p.into_inner());
+        match ev {
+            MonitorEvent::List {
+                active_index,
+                monitors,
+            } => {
+                st.active_monitor = active_index;
+                st.monitors = monitors;
+            }
+            MonitorEvent::Changed {
+                active_index,
+                ok,
+                message,
+                ..
+            } => {
+                if ok {
+                    st.active_monitor = active_index;
+                    st.monitor_switches += 1;
+                } else if !message.is_empty() {
+                    eprintln!("Cambio de monitor rechazado: {message}");
+                }
+            }
+        }
+    }
+}
+
+fn wait_reconnect_backoff(stop: &AtomicBool, attempt: u32) -> bool {
+    let secs = (1u64 << attempt.min(4)).min(12);
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    while !stop.load(Ordering::Acquire) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(100));
+    }
+    !stop.load(Ordering::Acquire)
+}
+
+fn lookup_reconnect_ticket(fallback: &str, rendezvous: &Option<(String, String)>) -> String {
+    if let Some((url, id)) = rendezvous {
+        if let Ok(fresh) = codedesk_infra_net::rendezvous::lookup_id(url, id) {
+            return fresh;
+        }
+    }
+    fallback.to_owned()
+}
+
 fn drain_viewer_outbound(
     viewer: &mut ViewerSession,
     input_rx: &mpsc::Receiver<InputCommand>,
     clip_rx: &mpsc::Receiver<String>,
+    mon_rx: &mpsc::Receiver<u8>,
 ) {
     while let Ok(cmd) = input_rx.try_recv() {
         if viewer.negotiated.granted_perms.input {
@@ -768,6 +1252,9 @@ fn drain_viewer_outbound(
         if viewer.negotiated.granted_perms.clipboard {
             let _ = viewer.send_clipboard(text);
         }
+    }
+    while let Ok(idx) = mon_rx.try_recv() {
+        let _ = viewer.send_switch_monitor(idx);
     }
     while let Some(text) = viewer.try_recv_chat() {
         println!("CODEDESK_CHAT_RX={text}");
@@ -780,8 +1267,11 @@ pub struct RemoteGpuPipeline {
     stop: Arc<AtomicBool>,
     mailbox: Arc<Mutex<crate::gpu_pipeline::GpuMailbox>>,
     stats: Arc<Mutex<RemoteStats>>,
+    latency: Arc<Mutex<crate::metrics::LatencyTracker>>,
+    ui_state: Arc<Mutex<SessionUiState>>,
     input_tx: mpsc::SyncSender<InputCommand>,
     clip_tx: mpsc::SyncSender<String>,
+    mon_tx: mpsc::SyncSender<u8>,
 }
 
 #[cfg(windows)]
@@ -796,185 +1286,322 @@ impl RemoteGpuPipeline {
         let stop = Arc::new(AtomicBool::new(false));
         let mailbox = Arc::new(Mutex::new(crate::gpu_pipeline::GpuMailbox::default()));
         let stats = Arc::new(Mutex::new(RemoteStats::default()));
+        let latency = Arc::new(Mutex::new(crate::metrics::LatencyTracker::default()));
+        let ui_state = Arc::new(Mutex::new(SessionUiState::default()));
         let (input_tx, input_rx) = mpsc::sync_channel(64);
         let (clip_tx, clip_rx) = mpsc::sync_channel(8);
-        let (signal, mail, measurements) = (stop.clone(), mailbox.clone(), stats.clone());
+        let (mon_tx, mon_rx) = mpsc::sync_channel(8);
+        let (signal, mail, measurements, lat, ui) = (
+            stop.clone(),
+            mailbox.clone(),
+            stats.clone(),
+            latency.clone(),
+            ui_state.clone(),
+        );
+        let probe_interval = options
+            .measure_latency
+            .then_some(Duration::from_millis(options.probe_interval_ms));
+        let max_reconnects =
+            options
+                .reconnect_attempts
+                .unwrap_or(if options.duration_seconds.is_some() {
+                    0
+                } else {
+                    5
+                });
+        let rendezvous_lookup = options.rendezvous.clone().zip(options.connect_id.clone());
+        let session_secret_key = match load_device_key(options)? {
+            Some(k) => Some(k),
+            None => codedesk_infra_crypto::generate_session_token().ok(),
+        };
         let net_cfg = NetConfig {
             use_relay: options.relay,
-            secret_key: load_device_key(options)?,
+            secret_key: session_secret_key,
             codecs: wire_codecs_for_mode(options.codec)?,
             max_width: 4096,
             max_height: 4096,
             max_fps: options.fps,
             bitrate_kbps: options.bitrate_kbps,
             permissions: requested_perms(options),
+            local_peer_info: local_peer_info(options),
         };
-        let send_file = options.send_file.clone();
+        let mut pending_send_file = options.send_file.clone();
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let worker = thread::Builder::new()
             .name("codedesk-iroh-gpu-viewer".into())
             .spawn(move || {
                 let result = (|| -> Result<(), String> {
-                    let mut viewer =
-                        ViewerSession::connect(&ticket, &otp, &net_cfg, Duration::from_secs(15))?;
-                    let file_task = spawn_viewer_file_send(&viewer, send_file);
-                    let mut audio_decoder = AudioDecoderSet::default();
-                    let mut audio_jitter = codedesk_infra_audio::JitterBuffer::new(12);
-                    let mut audio_player = if viewer.negotiated.granted_perms.audio {
-                        match codedesk_infra_audio::wasapi::WasapiAudioPlayer::start() {
-                            Ok(p) => Some(p),
-                            Err(e) => {
-                                eprintln!("Audio remoto no disponible: {e}");
-                                None
-                            }
-                        }
-                    } else {
-                        None
-                    };
-                    let poll_timeout =
-                        Duration::from_millis(if audio_player.is_some() { 5 } else { 50 });
-                    if viewer.negotiated.codec != WireCodec::H264Hardware {
-                        return Err(format!(
-                            "El host negoció {} en vez de h264-hw",
-                            viewer.negotiated.codec.label()
-                        ));
-                    }
-                    let codec_cfg = CodecConfig {
-                        bitrate_kbps: viewer.negotiated.bitrate_kbps,
-                        fps: viewer.negotiated.fps,
-                    };
-                    let mut session =
-                        codedesk_infra_codec::d3d11_codec::D3d11VideoSession::new(codec_cfg)?;
-                    if session.adapter_luid != expected_adapter_luid {
-                        return Err(
-                            "El dispositivo D3D11 del decoder no coincide con el renderer".into(),
-                        );
-                    }
+                    let mut signaled_ready = false;
+                    let mut resume_token: Option<[u8; 32]> = None;
+                    let mut reconnect_attempt = 0u32;
+                    let mut session: Option<codedesk_infra_codec::d3d11_codec::D3d11VideoSession> =
+                        None;
                     let mut pool: Option<codedesk_infra_codec::d3d11_codec::SharedNv12Pool> = None;
                     let mut pool_id = 0u64;
                     let mut retired_pools = Vec::new();
-                    let mut guard = VideoReorderGuard::default();
-                    let _ = ready_tx.send(Ok(()));
+                    let mut file_task: Option<JoinHandle<()>> = None;
 
-                    while !signal.load(Ordering::Acquire) {
-                        drain_viewer_outbound(&mut viewer, &input_rx, &clip_rx);
-                        drain_viewer_audio(
-                            &mut viewer,
-                            &mut audio_decoder,
-                            &mut audio_jitter,
-                            &mut audio_player,
-                        );
-                        let ack = mail
-                            .lock()
-                            .unwrap_or_else(|p| p.into_inner())
-                            .renderer_ack_pool_id;
-                        retired_pools.retain(|(id, _)| *id > ack);
-
-                        let Some(frame) = viewer.recv_video(poll_timeout)? else {
-                            if viewer.is_closed() {
-                                break;
-                            }
-                            continue;
+                    loop {
+                        let current_ticket = if reconnect_attempt == 0 {
+                            ticket.clone()
+                        } else {
+                            lookup_reconnect_ticket(&ticket, &rendezvous_lookup)
                         };
-                        let recv_at = Instant::now();
-                        {
-                            let mut s = measurements.lock().unwrap_or_else(|p| p.into_inner());
-                            s.received += 1;
-                            s.keyframes += u64::from(frame.header.keyframe);
-                            s.encoded_bytes += frame.packet.bytes.len() as u64;
-                            s.raw_bytes +=
-                                frame.header.width as u64 * frame.header.height as u64 * 4;
-                        }
-                        match guard.evaluate(frame.header.seq, frame.header.keyframe) {
-                            FrameDecision::Accept => {}
-                            FrameDecision::DropStale => continue,
-                            FrameDecision::DropAwaitKeyframe { request_idr } => {
-                                if request_idr {
-                                    let _ = viewer.request_keyframe(
-                                        KeyframeReason::SequenceGap,
-                                        guard.last_good_seq(),
-                                    );
+                        let mut viewer = match ViewerSession::connect_with_resume(
+                            &current_ticket,
+                            &otp,
+                            &net_cfg,
+                            Duration::from_secs(15),
+                            resume_token.take(),
+                        ) {
+                            Ok(v) => v,
+                            Err(err) => {
+                                if !signaled_ready {
+                                    return Err(err);
+                                }
+                                if reconnect_attempt >= max_reconnects
+                                    || signal.load(Ordering::Acquire)
+                                {
+                                    break;
+                                }
+                                reconnect_attempt += 1;
+                                ui.lock().unwrap_or_else(|p| p.into_inner()).reconnecting =
+                                    Some((reconnect_attempt, max_reconnects));
+                                if !wait_reconnect_backoff(&signal, reconnect_attempt - 1) {
+                                    break;
                                 }
                                 continue;
                             }
-                        }
-                        let decoded = match session.decode_to_nv12(&frame.packet) {
-                            Ok(d) => d,
-                            Err(err) => {
-                                let last = guard.on_decode_error();
-                                let _ = viewer.request_keyframe(KeyframeReason::DecodeError, last);
-                                return Err(err);
-                            }
                         };
+                        if viewer.negotiated.codec != WireCodec::H264Hardware {
+                            return Err(format!(
+                                "El host negoció {} en vez de h264-hw",
+                                viewer.negotiated.codec.label()
+                            ));
+                        }
                         {
-                            let mut s = measurements.lock().unwrap_or_else(|p| p.into_inner());
-                            s.decoder_backend = session.decoder_name.clone();
-                            s.decode.record(session.decode_ms);
-                        }
-                        let Some(decoded) = decoded else {
-                            continue;
-                        };
-                        measurements
-                            .lock()
-                            .unwrap_or_else(|p| p.into_inner())
-                            .decoded += 1;
-                        let size = (decoded.width, decoded.height);
-                        if pool.as_ref().is_none_or(|p| p.size != size) {
-                            if let Some(old) = pool.take() {
-                                retired_pools.push((pool_id, old));
+                            let mut st = ui.lock().unwrap_or_else(|p| p.into_inner());
+                            st.granted_input = viewer.negotiated.granted_perms.input;
+                            st.granted_clipboard = viewer.negotiated.granted_perms.clipboard;
+                            if st.reconnecting.take().is_some() {
+                                st.reconnects_succeeded += 1;
                             }
-                            let new_pool = codedesk_infra_codec::d3d11_codec::SharedNv12Pool::new(
-                                &session.device,
-                                size.0,
-                                size.1,
-                            )?;
-                            pool_id += 1;
-                            let handles = new_pool.handles;
-                            pool = Some(new_pool);
-                            mail.lock()
-                                .unwrap_or_else(|p| p.into_inner())
-                                .set_pool(pool_id, handles, size);
                         }
-                        let active_pool = pool.as_ref().unwrap();
-                        let Some((slot, expected_key)) = mail
-                            .lock()
-                            .unwrap_or_else(|p| p.into_inner())
-                            .take_free_slot()
-                        else {
-                            continue;
+                        if session.is_none() {
+                            let codec_cfg = CodecConfig {
+                                bitrate_kbps: viewer.negotiated.bitrate_kbps,
+                                fps: viewer.negotiated.fps,
+                            };
+                            let created =
+                                codedesk_infra_codec::d3d11_codec::D3d11VideoSession::new(
+                                    codec_cfg,
+                                )?;
+                            if created.adapter_luid != expected_adapter_luid {
+                                return Err(
+                                    "El dispositivo D3D11 del decoder no coincide con el renderer"
+                                        .into(),
+                                );
+                            }
+                            session = Some(created);
+                        }
+                        let d3d = session.as_mut().unwrap();
+                        crate::host_presence::event(serde_json::json!({"event": "connected"}));
+                        if file_task.is_none() {
+                            file_task = spawn_viewer_file_send(&viewer, pending_send_file.take());
+                        }
+                        let mut audio_decoder = AudioDecoderSet::default();
+                        let mut audio_jitter = codedesk_infra_audio::JitterBuffer::new(12);
+                        let mut audio_player = if viewer.negotiated.granted_perms.audio {
+                            match codedesk_infra_audio::wasapi::WasapiAudioPlayer::start() {
+                                Ok(p) => Some(p),
+                                Err(e) => {
+                                    eprintln!("Audio remoto no disponible: {e}");
+                                    None
+                                }
+                            }
+                        } else {
+                            None
                         };
-                        if let Err(err) = active_pool.copy_into_slot(
-                            &session.context,
-                            slot,
-                            expected_key,
-                            &decoded,
-                        ) {
-                            mail.lock()
-                                .unwrap_or_else(|p| p.into_inner())
-                                .return_unused_slot(slot, expected_key);
-                            return Err(err);
-                        }
-                        let wake = mail.lock().unwrap_or_else(|p| p.into_inner()).publish(
-                            crate::gpu_pipeline::SlotMeta {
-                                pool_id,
-                                slot,
-                                key: 1,
-                                captured_at: recv_at,
+                        let poll_timeout = Duration::from_millis(
+                            if audio_player.is_some() || probe_interval.is_some() {
+                                5
+                            } else {
+                                50
                             },
                         );
-                        if wake {
-                            notify();
+                        let mut guard = VideoReorderGuard::default();
+                        let mut last_ping = None;
+                        let mut last_path = None;
+                        let mut last_input_probe = None;
+                        if !signaled_ready {
+                            signaled_ready = true;
+                            let _ = ready_tx.send(Ok(()));
                         }
+                        reconnect_attempt = 0;
+
+                        while !signal.load(Ordering::Acquire) {
+                            drain_viewer_outbound(&mut viewer, &input_rx, &clip_rx, &mon_rx);
+                            drain_viewer_monitor_events(&mut viewer, &ui);
+                            drain_viewer_audio(
+                                &mut viewer,
+                                &mut audio_decoder,
+                                &mut audio_jitter,
+                                &mut audio_player,
+                            );
+                            tick_viewer_telemetry(
+                                &mut viewer,
+                                &measurements,
+                                &lat,
+                                &mut last_ping,
+                                &mut last_path,
+                                &mut last_input_probe,
+                                probe_interval,
+                            );
+                            let ack = mail
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .renderer_ack_pool_id;
+                            retired_pools.retain(|(id, _)| *id > ack);
+
+                            let Some(frame) = viewer.recv_video(poll_timeout)? else {
+                                if viewer.is_closed() {
+                                    break;
+                                }
+                                continue;
+                            };
+                            let recv_at = Instant::now();
+                            if frame.header.probe_id != 0 {
+                                lat.lock()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    .on_probe_received(frame.header.probe_id, recv_at);
+                            }
+                            {
+                                let mut s = measurements.lock().unwrap_or_else(|p| p.into_inner());
+                                s.received += 1;
+                                s.keyframes += u64::from(frame.header.keyframe);
+                                s.encoded_bytes += frame.packet.bytes.len() as u64;
+                                s.raw_bytes +=
+                                    frame.header.width as u64 * frame.header.height as u64 * 4;
+                            }
+                            match guard.evaluate(frame.header.seq, frame.header.keyframe) {
+                                FrameDecision::Accept => {}
+                                FrameDecision::DropStale => continue,
+                                FrameDecision::DropAwaitKeyframe { request_idr } => {
+                                    if request_idr {
+                                        let _ = viewer.request_keyframe(
+                                            KeyframeReason::SequenceGap,
+                                            guard.last_good_seq(),
+                                        );
+                                    }
+                                    continue;
+                                }
+                            }
+                            let decoded = match d3d.decode_to_nv12(&frame.packet) {
+                                Ok(d) => d,
+                                Err(err) => {
+                                    let last = guard.on_decode_error();
+                                    let _ =
+                                        viewer.request_keyframe(KeyframeReason::DecodeError, last);
+                                    return Err(err);
+                                }
+                            };
+                            {
+                                let mut s = measurements.lock().unwrap_or_else(|p| p.into_inner());
+                                s.decoder_backend = d3d.decoder_name.clone();
+                                s.decode.record(d3d.decode_ms);
+                            }
+                            let Some(decoded) = decoded else {
+                                continue;
+                            };
+                            measurements
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .decoded += 1;
+                            let size = (decoded.width, decoded.height);
+                            if pool.as_ref().is_none_or(|p| p.size != size) {
+                                if let Some(old) = pool.take() {
+                                    retired_pools.push((pool_id, old));
+                                }
+                                let new_pool =
+                                    codedesk_infra_codec::d3d11_codec::SharedNv12Pool::new(
+                                        &d3d.device,
+                                        size.0,
+                                        size.1,
+                                    )?;
+                                pool_id += 1;
+                                let handles = new_pool.handles;
+                                pool = Some(new_pool);
+                                mail.lock()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    .set_pool(pool_id, handles, size);
+                            }
+                            let active_pool = pool.as_ref().unwrap();
+                            let Some((slot, expected_key)) = mail
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .take_free_slot()
+                            else {
+                                continue;
+                            };
+                            if let Err(err) = active_pool.copy_into_slot(
+                                &d3d.context,
+                                slot,
+                                expected_key,
+                                &decoded,
+                            ) {
+                                mail.lock()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    .return_unused_slot(slot, expected_key);
+                                return Err(err);
+                            }
+                            let wake = mail.lock().unwrap_or_else(|p| p.into_inner()).publish(
+                                crate::gpu_pipeline::SlotMeta {
+                                    pool_id,
+                                    slot,
+                                    key: 1,
+                                    captured_at: recv_at,
+                                    probe_id: frame.header.probe_id,
+                                },
+                            );
+                            if wake {
+                                notify();
+                            }
+                        }
+                        drain_viewer_outbound(&mut viewer, &input_rx, &clip_rx, &mon_rx);
+                        drain_viewer_monitor_events(&mut viewer, &ui);
+                        let should_reconnect = viewer.is_closed()
+                            && !viewer.received_bye()
+                            && !signal.load(Ordering::Acquire)
+                            && max_reconnects > 0;
+                        {
+                            let snap = viewer.path_telemetry();
+                            if let Some(rtt_ms) = snap.quic_rtt_ms {
+                                lat.lock()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    .record_quic_rtt_ms(rtt_ms);
+                            }
+                            let mut s = measurements.lock().unwrap_or_else(|p| p.into_inner());
+                            s.net = viewer.stats();
+                            s.path = snap;
+                            s.gaps_detected += guard.gaps_detected;
+                            s.stale_dropped += guard.stale_dropped;
+                            s.awaiting_idr_dropped += guard.awaiting_idr_dropped;
+                        }
+                        if should_reconnect {
+                            resume_token = viewer.take_reconnect_token();
+                            viewer.close();
+                            reconnect_attempt += 1;
+                            ui.lock().unwrap_or_else(|p| p.into_inner()).reconnecting =
+                                Some((reconnect_attempt, max_reconnects));
+                            if wait_reconnect_backoff(&signal, reconnect_attempt - 1) {
+                                continue;
+                            }
+                        } else {
+                            viewer.close();
+                        }
+                        break;
                     }
-                    drain_viewer_outbound(&mut viewer, &input_rx, &clip_rx);
-                    {
-                        let mut s = measurements.lock().unwrap_or_else(|p| p.into_inner());
-                        s.net = viewer.stats();
-                        s.gaps_detected = guard.gaps_detected;
-                        s.stale_dropped = guard.stale_dropped;
-                        s.awaiting_idr_dropped = guard.awaiting_idr_dropped;
-                    }
-                    viewer.close();
+                    ui.lock().unwrap_or_else(|p| p.into_inner()).reconnecting = None;
                     if let Some(t) = file_task {
                         let _ = t.join();
                     }
@@ -996,14 +1623,60 @@ impl RemoteGpuPipeline {
                 stop,
                 mailbox,
                 stats,
+                latency,
+                ui_state,
                 input_tx,
                 clip_tx,
+                mon_tx,
             }),
             Err(err) => {
                 let _ = worker.join();
                 Err(err)
             }
         }
+    }
+    pub fn ui_state(&self) -> SessionUiState {
+        self.ui_state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+    pub fn send_switch_monitor(&self, index: u8) {
+        let _ = self.mon_tx.try_send(index);
+    }
+    pub fn record_probe_presented(&self, probe_id: u16, at: Instant) {
+        self.latency
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .on_probe_presented(probe_id, at);
+    }
+    pub fn record_visual_probe(&self, verified: bool) {
+        self.latency
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .record_visual_probe(verified);
+    }
+    pub fn latency_report(&self) -> crate::metrics::LatencyReport {
+        self.latency
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .report()
+    }
+    pub fn latest_rtt_ms(&self) -> Option<f64> {
+        self.latency
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .latest_rtt_ms()
+    }
+    pub fn path_telemetry(&self) -> codedesk_infra_net::PathTelemetry {
+        self.stats
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .path
+            .clone()
+    }
+    pub fn net_stats(&self) -> NetStats {
+        self.stats.lock().unwrap_or_else(|p| p.into_inner()).net
     }
     pub fn send_input(&self, cmd: InputCommand) {
         let _ = self.input_tx.try_send(cmd);
@@ -1100,8 +1773,11 @@ pub struct RemoteCpuPipeline {
     stop: Arc<AtomicBool>,
     output: Arc<Mutex<crate::pipeline::Output>>,
     stats: Arc<Mutex<RemoteStats>>,
+    latency: Arc<Mutex<crate::metrics::LatencyTracker>>,
+    ui_state: Arc<Mutex<SessionUiState>>,
     input_tx: mpsc::SyncSender<InputCommand>,
     clip_tx: mpsc::SyncSender<String>,
+    mon_tx: mpsc::SyncSender<u8>,
 }
 impl RemoteCpuPipeline {
     pub fn start(
@@ -1113,133 +1789,260 @@ impl RemoteCpuPipeline {
         let stop = Arc::new(AtomicBool::new(false));
         let output = Arc::new(Mutex::new(crate::pipeline::Output::default()));
         let stats = Arc::new(Mutex::new(RemoteStats::default()));
+        let latency = Arc::new(Mutex::new(crate::metrics::LatencyTracker::default()));
+        let ui_state = Arc::new(Mutex::new(SessionUiState::default()));
         let (input_tx, input_rx) = mpsc::sync_channel(64);
         let (clip_tx, clip_rx) = mpsc::sync_channel(8);
-        let (signal, target, measurements) = (stop.clone(), output.clone(), stats.clone());
+        let (mon_tx, mon_rx) = mpsc::sync_channel(8);
+        let (signal, target, measurements, lat, ui) = (
+            stop.clone(),
+            output.clone(),
+            stats.clone(),
+            latency.clone(),
+            ui_state.clone(),
+        );
+        let probe_interval = options
+            .measure_latency
+            .then_some(Duration::from_millis(options.probe_interval_ms));
+        let max_reconnects =
+            options
+                .reconnect_attempts
+                .unwrap_or(if options.duration_seconds.is_some() {
+                    0
+                } else {
+                    5
+                });
+        let rendezvous_lookup = options.rendezvous.clone().zip(options.connect_id.clone());
+        let session_secret_key = match load_device_key(options)? {
+            Some(k) => Some(k),
+            None => codedesk_infra_crypto::generate_session_token().ok(),
+        };
         let net_cfg = NetConfig {
             use_relay: options.relay,
-            secret_key: load_device_key(options)?,
+            secret_key: session_secret_key,
             codecs: wire_codecs_for_mode(options.codec)?,
             max_width: 4096,
             max_height: 4096,
             max_fps: options.fps,
             bitrate_kbps: options.bitrate_kbps,
             permissions: requested_perms(options),
+            local_peer_info: local_peer_info(options),
         };
-        let send_file = options.send_file.clone();
+        let mut pending_send_file = options.send_file.clone();
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let worker = thread::Builder::new()
             .name("codedesk-iroh-sw-viewer".into())
             .spawn(move || {
                 let result = (|| -> Result<(), String> {
-                    let mut viewer =
-                        ViewerSession::connect(&ticket, &otp, &net_cfg, Duration::from_secs(15))?;
-                    let file_task = spawn_viewer_file_send(&viewer, send_file);
-                    let mut audio_decoder = AudioDecoderSet::default();
-                    let mut audio_jitter = codedesk_infra_audio::JitterBuffer::new(12);
-                    let mut audio_player = if viewer.negotiated.granted_perms.audio {
-                        match codedesk_infra_audio::wasapi::WasapiAudioPlayer::start() {
-                            Ok(p) => Some(p),
-                            Err(e) => {
-                                eprintln!("Audio remoto no disponible: {e}");
-                                None
-                            }
-                        }
-                    } else {
-                        None
-                    };
-                    let poll_timeout =
-                        Duration::from_millis(if audio_player.is_some() { 5 } else { 50 });
+                    let mut signaled_ready = false;
+                    let mut resume_token: Option<[u8; 32]> = None;
+                    let mut reconnect_attempt = 0u32;
                     let mut decoder = H264Decoder::new()?;
-                    let mut guard = VideoReorderGuard::default();
                     let mut buffer = Vec::new();
-                    let _ = ready_tx.send(Ok(()));
-                    while !signal.load(Ordering::Acquire) {
-                        drain_viewer_outbound(&mut viewer, &input_rx, &clip_rx);
-                        #[cfg(windows)]
-                        drain_viewer_audio(
-                            &mut viewer,
-                            &mut audio_decoder,
-                            &mut audio_jitter,
-                            &mut audio_player,
-                        );
-                        if let Some(spare) = target
-                            .lock()
-                            .unwrap_or_else(|p| p.into_inner())
-                            .spare
-                            .take()
-                        {
-                            if let crate::pipeline::Pixels::I420(yuv) = spare.pixels {
-                                buffer = yuv.data;
-                            }
-                        }
-                        let Some(frame) = viewer.recv_video(poll_timeout)? else {
-                            if viewer.is_closed() {
-                                break;
-                            }
-                            continue;
+                    let mut file_task: Option<JoinHandle<()>> = None;
+
+                    loop {
+                        let current_ticket = if reconnect_attempt == 0 {
+                            ticket.clone()
+                        } else {
+                            lookup_reconnect_ticket(&ticket, &rendezvous_lookup)
                         };
-                        let recv_at = Instant::now();
-                        {
-                            let mut s = measurements.lock().unwrap_or_else(|p| p.into_inner());
-                            s.received += 1;
-                            s.keyframes += u64::from(frame.header.keyframe);
-                            s.encoded_bytes += frame.packet.bytes.len() as u64;
-                            s.raw_bytes +=
-                                frame.header.width as u64 * frame.header.height as u64 * 4;
-                        }
-                        match guard.evaluate(frame.header.seq, frame.header.keyframe) {
-                            FrameDecision::Accept => {}
-                            FrameDecision::DropStale => continue,
-                            FrameDecision::DropAwaitKeyframe { request_idr } => {
-                                if request_idr {
-                                    let _ = viewer.request_keyframe(
-                                        KeyframeReason::SequenceGap,
-                                        guard.last_good_seq(),
-                                    );
+                        let mut viewer = match ViewerSession::connect_with_resume(
+                            &current_ticket,
+                            &otp,
+                            &net_cfg,
+                            Duration::from_secs(15),
+                            resume_token.take(),
+                        ) {
+                            Ok(v) => v,
+                            Err(err) => {
+                                if !signaled_ready {
+                                    return Err(err);
+                                }
+                                if reconnect_attempt >= max_reconnects
+                                    || signal.load(Ordering::Acquire)
+                                {
+                                    break;
+                                }
+                                reconnect_attempt += 1;
+                                ui.lock().unwrap_or_else(|p| p.into_inner()).reconnecting =
+                                    Some((reconnect_attempt, max_reconnects));
+                                if !wait_reconnect_backoff(&signal, reconnect_attempt - 1) {
+                                    break;
                                 }
                                 continue;
                             }
-                        }
-                        use codedesk_domain::VideoDecoder;
-                        let before = Instant::now();
-                        let decoded = match decoder
-                            .decode(&frame.packet, std::mem::take(&mut buffer))
+                        };
                         {
-                            Ok(d) => d,
-                            Err(err) => {
-                                let last = guard.on_decode_error();
-                                let _ = viewer.request_keyframe(KeyframeReason::DecodeError, last);
-                                return Err(err);
+                            let mut st = ui.lock().unwrap_or_else(|p| p.into_inner());
+                            st.granted_input = viewer.negotiated.granted_perms.input;
+                            st.granted_clipboard = viewer.negotiated.granted_perms.clipboard;
+                            if st.reconnecting.take().is_some() {
+                                st.reconnects_succeeded += 1;
                             }
-                        };
-                        let mut s = measurements.lock().unwrap_or_else(|p| p.into_inner());
-                        s.decoder_backend = "OpenH264 software".into();
-                        s.decode.record(before.elapsed().as_secs_f64() * 1000.0);
-                        let Some(yuv) = decoded else {
-                            continue;
-                        };
-                        s.decoded += 1;
-                        drop(s);
-                        if target.lock().unwrap_or_else(|p| p.into_inner()).publish(
-                            crate::pipeline::ProcessedFrame {
-                                pixels: crate::pipeline::Pixels::I420(yuv),
-                                captured_at: recv_at,
-                                sequence: frame.header.seq,
-                            },
-                        ) {
-                            notify();
                         }
+                        crate::host_presence::event(serde_json::json!({"event": "connected"}));
+                        if file_task.is_none() {
+                            file_task = spawn_viewer_file_send(&viewer, pending_send_file.take());
+                        }
+                        let mut audio_decoder = AudioDecoderSet::default();
+                        let mut audio_jitter = codedesk_infra_audio::JitterBuffer::new(12);
+                        let mut audio_player = if viewer.negotiated.granted_perms.audio {
+                            match codedesk_infra_audio::wasapi::WasapiAudioPlayer::start() {
+                                Ok(p) => Some(p),
+                                Err(e) => {
+                                    eprintln!("Audio remoto no disponible: {e}");
+                                    None
+                                }
+                            }
+                        } else {
+                            None
+                        };
+                        let poll_timeout = Duration::from_millis(
+                            if audio_player.is_some() || probe_interval.is_some() {
+                                5
+                            } else {
+                                50
+                            },
+                        );
+                        let mut guard = VideoReorderGuard::default();
+                        let mut last_ping = None;
+                        let mut last_path = None;
+                        let mut last_input_probe = None;
+                        if !signaled_ready {
+                            signaled_ready = true;
+                            let _ = ready_tx.send(Ok(()));
+                        }
+                        reconnect_attempt = 0;
+
+                        while !signal.load(Ordering::Acquire) {
+                            drain_viewer_outbound(&mut viewer, &input_rx, &clip_rx, &mon_rx);
+                            drain_viewer_monitor_events(&mut viewer, &ui);
+                            #[cfg(windows)]
+                            drain_viewer_audio(
+                                &mut viewer,
+                                &mut audio_decoder,
+                                &mut audio_jitter,
+                                &mut audio_player,
+                            );
+                            tick_viewer_telemetry(
+                                &mut viewer,
+                                &measurements,
+                                &lat,
+                                &mut last_ping,
+                                &mut last_path,
+                                &mut last_input_probe,
+                                probe_interval,
+                            );
+                            if let Some(spare) = target
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .spare
+                                .take()
+                            {
+                                if let crate::pipeline::Pixels::I420(yuv) = spare.pixels {
+                                    buffer = yuv.data;
+                                }
+                            }
+                            let Some(frame) = viewer.recv_video(poll_timeout)? else {
+                                if viewer.is_closed() {
+                                    break;
+                                }
+                                continue;
+                            };
+                            let recv_at = Instant::now();
+                            if frame.header.probe_id != 0 {
+                                lat.lock()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    .on_probe_received(frame.header.probe_id, recv_at);
+                            }
+                            {
+                                let mut s = measurements.lock().unwrap_or_else(|p| p.into_inner());
+                                s.received += 1;
+                                s.keyframes += u64::from(frame.header.keyframe);
+                                s.encoded_bytes += frame.packet.bytes.len() as u64;
+                                s.raw_bytes +=
+                                    frame.header.width as u64 * frame.header.height as u64 * 4;
+                            }
+                            match guard.evaluate(frame.header.seq, frame.header.keyframe) {
+                                FrameDecision::Accept => {}
+                                FrameDecision::DropStale => continue,
+                                FrameDecision::DropAwaitKeyframe { request_idr } => {
+                                    if request_idr {
+                                        let _ = viewer.request_keyframe(
+                                            KeyframeReason::SequenceGap,
+                                            guard.last_good_seq(),
+                                        );
+                                    }
+                                    continue;
+                                }
+                            }
+                            use codedesk_domain::VideoDecoder;
+                            let before = Instant::now();
+                            let decoded =
+                                match decoder.decode(&frame.packet, std::mem::take(&mut buffer)) {
+                                    Ok(d) => d,
+                                    Err(err) => {
+                                        let last = guard.on_decode_error();
+                                        let _ = viewer
+                                            .request_keyframe(KeyframeReason::DecodeError, last);
+                                        return Err(err);
+                                    }
+                                };
+                            let mut s = measurements.lock().unwrap_or_else(|p| p.into_inner());
+                            s.decoder_backend = "OpenH264 software".into();
+                            s.decode.record(before.elapsed().as_secs_f64() * 1000.0);
+                            let Some(yuv) = decoded else {
+                                continue;
+                            };
+                            s.decoded += 1;
+                            drop(s);
+                            if target.lock().unwrap_or_else(|p| p.into_inner()).publish(
+                                crate::pipeline::ProcessedFrame {
+                                    pixels: crate::pipeline::Pixels::I420(yuv),
+                                    captured_at: recv_at,
+                                    sequence: frame.header.seq,
+                                    probe_id: frame.header.probe_id,
+                                },
+                            ) {
+                                notify();
+                            }
+                        }
+                        drain_viewer_outbound(&mut viewer, &input_rx, &clip_rx, &mon_rx);
+                        drain_viewer_monitor_events(&mut viewer, &ui);
+                        let should_reconnect = viewer.is_closed()
+                            && !viewer.received_bye()
+                            && !signal.load(Ordering::Acquire)
+                            && max_reconnects > 0;
+                        {
+                            let snap = viewer.path_telemetry();
+                            if let Some(rtt_ms) = snap.quic_rtt_ms {
+                                lat.lock()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    .record_quic_rtt_ms(rtt_ms);
+                            }
+                            let mut s = measurements.lock().unwrap_or_else(|p| p.into_inner());
+                            s.net = viewer.stats();
+                            s.path = snap;
+                            s.gaps_detected += guard.gaps_detected;
+                            s.stale_dropped += guard.stale_dropped;
+                            s.awaiting_idr_dropped += guard.awaiting_idr_dropped;
+                        }
+                        if should_reconnect {
+                            resume_token = viewer.take_reconnect_token();
+                            viewer.close();
+                            reconnect_attempt += 1;
+                            ui.lock().unwrap_or_else(|p| p.into_inner()).reconnecting =
+                                Some((reconnect_attempt, max_reconnects));
+                            if wait_reconnect_backoff(&signal, reconnect_attempt - 1) {
+                                continue;
+                            }
+                        } else {
+                            viewer.close();
+                        }
+                        break;
                     }
-                    drain_viewer_outbound(&mut viewer, &input_rx, &clip_rx);
-                    {
-                        let mut s = measurements.lock().unwrap_or_else(|p| p.into_inner());
-                        s.net = viewer.stats();
-                        s.gaps_detected = guard.gaps_detected;
-                        s.stale_dropped = guard.stale_dropped;
-                        s.awaiting_idr_dropped = guard.awaiting_idr_dropped;
-                    }
-                    viewer.close();
+                    ui.lock().unwrap_or_else(|p| p.into_inner()).reconnecting = None;
                     if let Some(t) = file_task {
                         let _ = t.join();
                     }
@@ -1260,14 +2063,60 @@ impl RemoteCpuPipeline {
                 stop,
                 output,
                 stats,
+                latency,
+                ui_state,
                 input_tx,
                 clip_tx,
+                mon_tx,
             }),
             Err(err) => {
                 let _ = worker.join();
                 Err(err)
             }
         }
+    }
+    pub fn ui_state(&self) -> SessionUiState {
+        self.ui_state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+    pub fn send_switch_monitor(&self, index: u8) {
+        let _ = self.mon_tx.try_send(index);
+    }
+    pub fn record_probe_presented(&self, probe_id: u16, at: Instant) {
+        self.latency
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .on_probe_presented(probe_id, at);
+    }
+    pub fn record_visual_probe(&self, verified: bool) {
+        self.latency
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .record_visual_probe(verified);
+    }
+    pub fn latency_report(&self) -> crate::metrics::LatencyReport {
+        self.latency
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .report()
+    }
+    pub fn latest_rtt_ms(&self) -> Option<f64> {
+        self.latency
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .latest_rtt_ms()
+    }
+    pub fn path_telemetry(&self) -> codedesk_infra_net::PathTelemetry {
+        self.stats
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .path
+            .clone()
+    }
+    pub fn net_stats(&self) -> NetStats {
+        self.stats.lock().unwrap_or_else(|p| p.into_inner()).net
     }
     pub fn send_input(&self, cmd: InputCommand) {
         let _ = self.input_tx.try_send(cmd);

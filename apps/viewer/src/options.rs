@@ -16,6 +16,8 @@ pub struct Options {
     pub test_pattern: bool,
     pub verify_render: bool,
     pub duration_seconds: Option<u64>,
+    pub accept_timeout_seconds: Option<u64>,
+    pub test_consent: Option<bool>,
     pub report: Option<PathBuf>,
     pub help: bool,
     pub codec: CodecMode,
@@ -43,6 +45,14 @@ pub struct Options {
     pub request_files: bool,
     pub request_audio: bool,
     pub send_file: Option<PathBuf>,
+    pub measure_latency: bool,
+    pub probe_interval_ms: u64,
+    pub reconnect_attempts: Option<u32>,
+    pub reconnect_grace_seconds: Option<u64>,
+    pub no_toolbar: bool,
+    pub peer_name: Option<String>,
+    pub peer_id: Option<String>,
+    pub peer_os: Option<String>,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -52,6 +62,8 @@ impl Default for Options {
             test_pattern: false,
             verify_render: false,
             duration_seconds: None,
+            accept_timeout_seconds: None,
+            test_consent: None,
             report: None,
             help: false,
             codec: CodecMode::Raw,
@@ -79,6 +91,14 @@ impl Default for Options {
             request_files: false,
             request_audio: false,
             send_file: None,
+            measure_latency: false,
+            probe_interval_ms: 250,
+            reconnect_attempts: None,
+            reconnect_grace_seconds: None,
+            no_toolbar: false,
+            peer_name: None,
+            peer_id: None,
+            peer_os: None,
         }
     }
 }
@@ -112,6 +132,17 @@ impl Options {
                         return Err("La duración debe estar entre 1 y 3600 segundos".into());
                     }
                     options.duration_seconds = Some(seconds);
+                }
+                "--accept-timeout-seconds" => {
+                    let seconds = args
+                        .next()
+                        .ok_or("Falta el tiempo de espera")?
+                        .parse::<u64>()
+                        .map_err(|_| "Tiempo de espera inválido")?;
+                    if !(1..=86400).contains(&seconds) {
+                        return Err("La espera debe estar entre 1 y 86400 segundos".into());
+                    }
+                    options.accept_timeout_seconds = Some(seconds);
                 }
                 "--report" => {
                     options.report = Some(args.next().ok_or("Falta la ruta del informe")?.into())
@@ -200,6 +231,17 @@ impl Options {
                     );
                 }
                 "--host" => options.host = true,
+                "--test-consent" => {
+                    options.test_consent = Some(match args.next().as_deref() {
+                        Some("accept") => true,
+                        Some("reject") => false,
+                        _ => {
+                            return Err(
+                                "Usa --test-consent accept|reject solo con patrón sintético".into(),
+                            );
+                        }
+                    })
+                }
                 "--relay" => options.relay = true,
                 "--allow-input" => options.allow_input = true,
                 "--allow-clipboard" => options.allow_clipboard = true,
@@ -222,6 +264,63 @@ impl Options {
                             .ok_or("Falta la ruta del archivo a enviar")?
                             .into(),
                     );
+                }
+                "--measure-latency" => options.measure_latency = true,
+                "--no-toolbar" => options.no_toolbar = true,
+                "--peer-name" => {
+                    let raw = args.next().ok_or("Falta nombre para --peer-name")?;
+                    let clean: String = raw.trim().chars().filter(|c| !c.is_control()).collect();
+                    if clean.len() > codedesk_protocol::MAX_PEER_NAME_BYTES {
+                        return Err("El nombre --peer-name excede 64 bytes".into());
+                    }
+                    options.peer_name = (!clean.is_empty()).then_some(clean);
+                }
+                "--peer-id" => {
+                    let raw = args.next().ok_or("Falta ID para --peer-id")?;
+                    let parsed =
+                        codedesk_domain::DeviceId::parse(&raw).map_err(|e| e.to_string())?;
+                    options.peer_id = Some(parsed.as_str().to_owned());
+                }
+                "--peer-os" => {
+                    let raw = args.next().ok_or("Falta etiqueta para --peer-os")?;
+                    let clean: String = raw.trim().chars().filter(|c| !c.is_control()).collect();
+                    if clean.len() > codedesk_protocol::MAX_PEER_OS_BYTES {
+                        return Err("La etiqueta --peer-os excede 48 bytes".into());
+                    }
+                    options.peer_os = (!clean.is_empty()).then_some(clean);
+                }
+                "--reconnect-attempts" => {
+                    let count = args
+                        .next()
+                        .ok_or("Falta el número de reintentos")?
+                        .parse::<u32>()
+                        .map_err(|_| "Número de reintentos inválido")?;
+                    if count > 20 {
+                        return Err("Los reintentos deben estar entre 0 y 20".into());
+                    }
+                    options.reconnect_attempts = Some(count);
+                }
+                "--reconnect-grace-seconds" => {
+                    let secs = args
+                        .next()
+                        .ok_or("Falta el tiempo de gracia de reconexión")?
+                        .parse::<u64>()
+                        .map_err(|_| "Tiempo de gracia inválido")?;
+                    if secs > 600 {
+                        return Err("El tiempo de gracia debe estar entre 0 y 600 segundos".into());
+                    }
+                    options.reconnect_grace_seconds = Some(secs);
+                }
+                "--probe-interval-ms" => {
+                    let ms = args
+                        .next()
+                        .ok_or("Falta el intervalo en ms")?
+                        .parse::<u64>()
+                        .map_err(|_| "Intervalo de sondas inválido")?;
+                    if !(50..=5000).contains(&ms) {
+                        return Err("El intervalo de sondas debe estar entre 50 y 5000 ms".into());
+                    }
+                    options.probe_interval_ms = ms;
                 }
                 "--test-pattern" => options.test_pattern = true,
                 "--verify-render" => options.verify_render = true,
@@ -254,11 +353,24 @@ impl Options {
         if options.device_id.is_some() && (!options.host || options.rendezvous.is_none()) {
             return Err("--device-id requiere --host y --rendezvous URL".into());
         }
+        if options.device_id.is_some() && options.key_file.is_none() {
+            return Err(
+                "--device-id requiere --key-file RUTA para conservar la identidad firmada".into(),
+            );
+        }
         if let Some(url) = &options.rendezvous {
             codedesk_infra_net::rendezvous::validate_http_base(url)?;
         }
         if options.host && options.is_remote_viewer() {
             return Err("Elige --host o --connect/--connect-file".into());
+        }
+        if options.test_consent.is_some()
+            && (!options.host || !options.test_pattern || options.monitor.is_some())
+        {
+            return Err(
+                "--test-consent requiere host con patrón sintético; no admite captura de monitor"
+                    .into(),
+            );
         }
         if options.host && !options.test_pattern && options.monitor.is_none() {
             return Err("--host requiere --monitor N o --test-pattern".into());
@@ -300,6 +412,20 @@ impl Options {
         if options.send_file.is_some() && (!options.is_remote_viewer() || !options.request_files) {
             return Err("--send-file requiere --connect* y --request-files".into());
         }
+        if options.measure_latency && !options.is_remote_viewer() {
+            return Err("--measure-latency solo aplica con --connect*".into());
+        }
+        if (options.peer_name.is_some() || options.peer_id.is_some() || options.peer_os.is_some())
+            && !options.is_remote_viewer()
+        {
+            return Err("--peer-name, --peer-id y --peer-os solo aplican con --connect*".into());
+        }
+        if options.reconnect_attempts.is_some() && !options.is_remote_viewer() {
+            return Err("--reconnect-attempts solo aplica con --connect*".into());
+        }
+        if options.reconnect_grace_seconds.is_some() && !options.host {
+            return Err("--reconnect-grace-seconds solo aplica con --host".into());
+        }
         if options.verify_render && !options.test_pattern {
             return Err(
                 "--verify-render requiere --test-pattern; nunca lee píxeles de un monitor".into(),
@@ -307,6 +433,9 @@ impl Options {
         }
         if options.ticket_file.is_some() && !options.host {
             return Err("--ticket-file solo aplica con --host".into());
+        }
+        if options.accept_timeout_seconds.is_some() && !options.host {
+            return Err("--accept-timeout-seconds solo aplica con --host".into());
         }
         if options.key_file.is_some() && !options.host && !options.is_remote_viewer() {
             return Err("--key-file solo aplica con --host o --connect".into());
@@ -332,6 +461,8 @@ pub const HELP: &str = concat!(
     "--verify-render                 Verifica colores GPU del patrón sintético\n",
     "--codec raw|h264|h264-hw        Directo, H.264 software o H.264 hardware D3D11/MF sin copias CPU\n",
     "--host                          Sirve video H.264 por iroh (solo ver por defecto)\n",
+    "--accept-timeout-seconds N      Espera del host (1–86400 s; por defecto hasta detenerlo)\n",
+    "--test-consent accept|reject    Automatiza consentimiento SOLO con host y patrón sintético\n",
     "--allow-input                   Permite teclado/mouse remoto en --host (requiere SPAKE2 OTP)\n",
     "--allow-clipboard               Permite portapapeles de texto en --host\n",
     "--allow-files                   Permite recepción de archivos en --host\n",
@@ -344,6 +475,7 @@ pub const HELP: &str = concat!(
     "--connect-file RUTA             Conecta leyendo el ticket JSON desde un archivo\n",
     "--connect-id ID                 Conecta buscando un ID de 9 dígitos en --rendezvous\n",
     "--device-id ID                  Registra este host con un ID de 9 dígitos en --rendezvous\n",
+    "                               Requiere --key-file; cada sesión real exige Aceptar en la ventana nativa\n",
     "--rendezvous URL                Servidor rendezvous HTTP (p. ej. http://127.0.0.1:21116)\n",
     "--check-presence ID1,ID2        Consulta presencia sin revelar tickets y sale\n",
     "--request-input                 Solicita control de teclado/mouse al host\n",
@@ -351,11 +483,19 @@ pub const HELP: &str = concat!(
     "--request-files                 Solicita permiso de envío de archivos al host\n",
     "--request-audio                 Solicita audio remoto del sistema al host\n",
     "--send-file RUTA                Envía un archivo al host tras autenticar (requiere --request-files)\n",
+    "--measure-latency               Envía sondas periódicas input->present (con --test-pattern verifica píxeles)\n",
+    "--probe-interval-ms N           Intervalo entre sondas de latencia (50–5000 ms, por defecto 250)\n",
+    "--reconnect-attempts N          Reintentos automáticos del viewer ante corte abrupto (0–20)\n",
+    "--reconnect-grace-seconds N     Ventana de reconexión segura del host tras corte abrupto (0–600 s)\n",
+    "--no-toolbar                    Oculta la barra flotante nativa en la sesión remota\n",
+    "--peer-name TEXTO               Alias reportado al host para la solicitud entrante (máx. 64 B)\n",
+    "--peer-id ID                    ID propio de 9 dígitos reportado al host\n",
+    "--peer-os TEXTO                 Sistema operativo reportado al host (máx. 48 B)\n",
     "--relay                         Habilita discovery/relay cifrado iroh (por defecto directo LAN/loopback)\n",
     "--fps N                         Cadencia del patrón y límite configurado del encoder (1–120)\n",
     "--bitrate-kbps N                Bitrate solicitado para H.264 (por defecto 8000)\n",
     "--pattern-size WxH              Resolución sintética, por defecto 640x360\n",
-    "--duration-seconds N            Termina automáticamente tras inicializar GPU (1–3600 s)\n",
+    "--duration-seconds N            Duración del video; en host empieza tras autenticar (1–3600 s)\n",
     "--report RUTA                   Guarda solo métricas JSON, nunca imágenes ni OTP\n\n",
     "Con --codec h264-hw en Windows usa ruta D3D11 sin copias CPU (solo viaja el bitstream H.264).\n",
 );
@@ -373,6 +513,66 @@ mod tests {
         assert!(!o.host);
         assert!(!o.allow_input);
         assert!(!o.is_remote_viewer());
+    }
+    #[test]
+    fn host_wait_is_unbounded_and_independent_of_video_duration() {
+        let host = [
+            "--host",
+            "--test-pattern",
+            "--codec",
+            "h264",
+            "--duration-seconds",
+            "6",
+        ];
+        let options = parse(&host).unwrap();
+        assert_eq!(options.accept_timeout_seconds, None);
+        assert_eq!(options.duration_seconds, Some(6));
+        let mut limited = host.to_vec();
+        limited.extend(["--accept-timeout-seconds", "700"]);
+        assert_eq!(parse(&limited).unwrap().accept_timeout_seconds, Some(700));
+        assert!(parse(&["--accept-timeout-seconds", "0"]).is_err());
+        assert!(parse(&["--accept-timeout-seconds", "10"]).is_err());
+    }
+
+    #[test]
+    fn consent_test_override_cannot_capture_a_monitor_or_apply_to_a_viewer() {
+        assert!(
+            parse(&[
+                "--host",
+                "--codec",
+                "h264",
+                "--monitor",
+                "1",
+                "--test-consent",
+                "accept"
+            ])
+            .is_err()
+        );
+        assert!(
+            parse(&[
+                "--connect",
+                "{}",
+                "--codec",
+                "h264",
+                "--test-pattern",
+                "--test-consent",
+                "accept"
+            ])
+            .is_err()
+        );
+        assert!(
+            parse(&[
+                "--host",
+                "--codec",
+                "h264",
+                "--test-pattern",
+                "--test-consent",
+                "accept"
+            ])
+            .unwrap()
+            .test_consent
+            .unwrap()
+        );
     }
     #[test]
     fn rejects_invalid_flags_and_conflicting_sources() {
@@ -416,6 +616,55 @@ mod tests {
             vec!["--request-files"],
             vec!["--request-audio"],
             vec!["--connect", "{}", "--codec", "h264", "--send-file", "a.bin"],
+            vec![
+                "--host",
+                "--test-pattern",
+                "--codec",
+                "h264",
+                "--measure-latency",
+            ],
+            vec![
+                "--connect",
+                "{}",
+                "--codec",
+                "h264",
+                "--probe-interval-ms",
+                "10",
+            ],
+            vec![
+                "--host",
+                "--test-pattern",
+                "--codec",
+                "h264",
+                "--reconnect-attempts",
+                "3",
+            ],
+            vec![
+                "--connect",
+                "{}",
+                "--codec",
+                "h264",
+                "--reconnect-grace-seconds",
+                "30",
+            ],
+            vec![
+                "--connect",
+                "{}",
+                "--codec",
+                "h264",
+                "--reconnect-attempts",
+                "99",
+            ],
+            vec![
+                "--host",
+                "--test-pattern",
+                "--codec",
+                "h264",
+                "--device-id",
+                "123456789",
+                "--rendezvous",
+                "http://127.0.0.1:21116",
+            ],
         ] {
             assert!(parse(&args).is_err(), "expected error for {args:?}");
         }

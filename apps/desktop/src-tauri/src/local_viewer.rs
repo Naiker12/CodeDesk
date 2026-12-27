@@ -1,11 +1,15 @@
 // Copyright (c) 2026 Naiker Codes
 // SPDX-License-Identifier: AGPL-3.0-only
 
+use crate::p2p_status::{AuditEvent, Lifecycle, ObservedEvent, PeerMeta, PeerPermissions};
 use std::{
     io::{BufRead, BufReader},
     path::PathBuf,
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 struct ManagedChild {
@@ -13,6 +17,9 @@ struct ManagedChild {
     temp_files: Vec<PathBuf>,
     role: Option<String>,
     last_error: Arc<Mutex<Option<String>>>,
+    lifecycle: Arc<Mutex<Lifecycle>>,
+    host_otp: Option<String>,
+    exit_reported: bool,
 }
 impl ManagedChild {
     fn cleanup_temp_files(&mut self) {
@@ -34,13 +41,59 @@ impl Drop for ManagedChild {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct P2pStatusDto {
     pub running: bool,
     pub exit_code: Option<i32>,
     pub last_error: Option<String>,
     pub role: Option<String>,
+    pub phase: String,
+    pub receiving: bool,
+    pub host_otp: Option<String>,
+    pub peer_id: Option<String>,
+    pub peer_permissions: Option<PeerPermissions>,
+    pub remote_ip: Option<String>,
+    pub path_kind: Option<String>,
+    pub peer_name: Option<String>,
+    pub peer_os: Option<String>,
+    pub peer_device_id: Option<String>,
+}
+
+fn flush_host_audit(
+    storage: &crate::storage::LocalStorage,
+    role: Option<&str>,
+    events: Vec<AuditEvent>,
+) {
+    if role != Some("host") {
+        return;
+    }
+    for event in events {
+        match event {
+            AuditEvent::ConsentRejected { peer_id } => {
+                storage.append_audit_best_effort(
+                    "p2p_consent_rejected",
+                    peer_id.as_deref(),
+                    "Solicitud entrante rechazada o cerrada antes de aceptar",
+                );
+            }
+            AuditEvent::Connected {
+                peer_id,
+                permissions,
+            } => {
+                let perms = permissions
+                    .as_ref()
+                    .map(PeerPermissions::summary)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "screen".into());
+                storage.append_audit_best_effort(
+                    "p2p_host_connected",
+                    peer_id.as_deref(),
+                    &format!("consent=accepted perms={perms}"),
+                );
+            }
+        }
+    }
 }
 
 fn sanitize_stderr_line(raw: &str) -> Option<String> {
@@ -60,12 +113,30 @@ fn sanitize_stderr_line(raw: &str) -> Option<String> {
     }
 }
 
+fn format_incoming_notification(meta: &PeerMeta, peer_id: &str) -> String {
+    let who = meta
+        .peer_name
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .or(meta.peer_device_id.as_deref())
+        .unwrap_or(&peer_id[..peer_id.len().min(12)]);
+    let route = match (meta.path_kind.as_deref(), meta.remote_ip.as_deref()) {
+        (Some("direct"), Some(ip)) => format!("IP {ip}"),
+        (Some("relay"), _) => "vía relay".into(),
+        (_, Some(ip)) => format!("IP {ip}"),
+        _ => "conexión cifrada".into(),
+    };
+    format!("{who} ({route}) quiere conectarse. Responde en la ventana de CodeDesk.")
+}
+
 fn spawn_managed_p2p(
     mut command: Command,
     temp_files: Vec<PathBuf>,
     role: &str,
+    host_otp: Option<String>,
+    notifications_enabled: Arc<AtomicBool>,
 ) -> Result<ManagedChild, String> {
-    command.stderr(Stdio::piped());
+    command.stdout(Stdio::null()).stderr(Stdio::piped());
     hide_console(&mut command);
     let mut child = match command.spawn() {
         Ok(c) => c,
@@ -77,12 +148,34 @@ fn spawn_managed_p2p(
         }
     };
     let last_error = Arc::new(Mutex::new(None));
+    let lifecycle = Arc::new(Mutex::new(Lifecycle::default()));
+    let is_host = role == "host";
     if let Some(stderr) = child.stderr.take() {
         let store = Arc::clone(&last_error);
+        let events = Arc::clone(&lifecycle);
         let _ = std::thread::Builder::new()
             .name("codedesk-p2p-stderr".into())
             .spawn(move || {
                 for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    let observed = events
+                        .lock()
+                        .map(|mut state| state.observe_event(&line, std::time::Instant::now()))
+                        .unwrap_or(ObservedEvent::Ignored);
+                    match observed {
+                        ObservedEvent::ConsentPending { peer_id, meta } => {
+                            if is_host && notifications_enabled.load(Ordering::Acquire) {
+                                let body = format_incoming_notification(&meta, &peer_id);
+                                crate::notifications::show_windows_notification(
+                                    "CodeDesk · Solicitud entrante",
+                                    &body,
+                                    true,
+                                );
+                            }
+                            continue;
+                        }
+                        ObservedEvent::Handled => continue,
+                        ObservedEvent::Ignored => {}
+                    }
                     if let Some(clean) = sanitize_stderr_line(&line)
                         && let Ok(mut guard) = store.lock()
                     {
@@ -96,22 +189,37 @@ fn spawn_managed_p2p(
         temp_files,
         role: Some(role.to_owned()),
         last_error,
+        lifecycle,
+        host_otp,
+        exit_reported: false,
     })
 }
 
-#[derive(Default)]
 pub struct ViewerProcess {
     local: Mutex<Option<ManagedChild>>,
     p2p: Mutex<Option<ManagedChild>>,
     key_file: Option<PathBuf>,
+    windows_notifications: Arc<AtomicBool>,
+}
+
+impl Default for ViewerProcess {
+    fn default() -> Self {
+        Self {
+            local: Mutex::new(None),
+            p2p: Mutex::new(None),
+            key_file: None,
+            windows_notifications: Arc::new(AtomicBool::new(true)),
+        }
+    }
 }
 
 impl ViewerProcess {
-    pub fn with_key_file(key_file: PathBuf) -> Self {
+    pub fn with_config(key_file: PathBuf, windows_notifications: bool) -> Self {
         Self {
             local: Mutex::new(None),
             p2p: Mutex::new(None),
             key_file: Some(key_file),
+            windows_notifications: Arc::new(AtomicBool::new(windows_notifications)),
         }
     }
 }
@@ -303,6 +411,9 @@ pub fn open_local_viewer(
         temp_files: Vec::new(),
         role: None,
         last_error: Arc::new(Mutex::new(None)),
+        lifecycle: Arc::new(Mutex::new(Lifecycle::default())),
+        host_otp: None,
+        exit_reported: false,
     });
     Ok(())
 }
@@ -513,6 +624,9 @@ pub fn start_p2p_host(
     };
     let mut slot = state.p2p.lock().map_err(|_| "Estado P2P no disponible")?;
     if let Some(prev) = slot.as_mut() {
+        if prev.child.try_wait().map_err(|e| e.to_string())?.is_none() {
+            return Err("Detén el proceso P2P activo antes de iniciar otro".into());
+        }
         prev.stop();
     }
     let otp_path = write_temp_secret("host-otp", &otp)?;
@@ -552,7 +666,13 @@ pub fn start_p2p_host(
     if relay {
         command.arg("--relay");
     }
-    let managed = spawn_managed_p2p(command, vec![otp_path], "host")?;
+    let managed = spawn_managed_p2p(
+        command,
+        vec![otp_path],
+        "host",
+        Some(otp),
+        Arc::clone(&state.windows_notifications),
+    )?;
     *slot = Some(managed);
     storage.append_audit_best_effort(
         "p2p_host_start",
@@ -592,6 +712,9 @@ pub fn connect_p2p_peer(
     };
     let mut slot = state.p2p.lock().map_err(|_| "Estado P2P no disponible")?;
     if let Some(prev) = slot.as_mut() {
+        if prev.child.try_wait().map_err(|e| e.to_string())?.is_none() {
+            return Err("Detén el proceso P2P activo antes de iniciar otro".into());
+        }
         prev.stop();
     }
     let otp_path = write_temp_secret("viewer-otp", &otp)?;
@@ -627,7 +750,26 @@ pub fn connect_p2p_peer(
     if relay {
         command.arg("--relay");
     }
-    let managed = spawn_managed_p2p(command, vec![otp_path], "viewer")?;
+    if let Ok(db) = storage.0.lock() {
+        if let Ok(Some(alias)) = db.get_setting("alias") {
+            let clean: String = alias.trim().chars().filter(|c| !c.is_control()).collect();
+            if !clean.is_empty() && clean.len() <= 64 {
+                command.args(["--peer-name", &clean]);
+            }
+        }
+        if let Ok(Some(local_id)) = db.get_setting("local_device_id")
+            && let Ok(parsed) = codedesk_domain::DeviceId::parse(&local_id)
+        {
+            command.args(["--peer-id", parsed.as_str()]);
+        }
+    }
+    let managed = spawn_managed_p2p(
+        command,
+        vec![otp_path],
+        "viewer",
+        None,
+        Arc::clone(&state.windows_notifications),
+    )?;
     *slot = Some(managed);
     storage.append_audit_best_effort(
         "p2p_connect_start",
@@ -646,44 +788,120 @@ pub fn get_p2p_status(
 ) -> Result<P2pStatusDto, String> {
     let mut slot = state.p2p.lock().map_err(|_| "Estado P2P no disponible")?;
     let Some(entry) = slot.as_mut() else {
-        return Ok(P2pStatusDto::default());
+        return Ok(P2pStatusDto {
+            phase: "stopped".into(),
+            ..Default::default()
+        });
     };
     match entry.child.try_wait().map_err(|e| e.to_string())? {
-        None => Ok(P2pStatusDto {
-            running: true,
-            exit_code: None,
-            last_error: None,
-            role: entry.role.clone(),
-        }),
+        None => {
+            let (phase, peer_id, peer_permissions, peer_meta, audit_events) = {
+                let mut lifecycle = entry
+                    .lifecycle
+                    .lock()
+                    .map_err(|_| "Estado P2P no disponible")?;
+                let phase = lifecycle
+                    .phase(
+                        entry.role.as_deref() == Some("host"),
+                        std::time::Instant::now(),
+                    )
+                    .to_owned();
+                (
+                    phase,
+                    lifecycle.peer_id.clone(),
+                    lifecycle.peer_permissions.clone(),
+                    lifecycle.peer_meta.clone(),
+                    lifecycle.take_audit_events(),
+                )
+            };
+            flush_host_audit(&storage, entry.role.as_deref(), audit_events);
+            let meta = peer_meta.unwrap_or_default();
+            Ok(P2pStatusDto {
+                running: true,
+                exit_code: None,
+                last_error: (phase == "unavailable")
+                    .then(|| "No se puede confirmar el registro. Reintentando…".into()),
+                role: entry.role.clone(),
+                receiving: phase == "waiting",
+                phase,
+                host_otp: entry.host_otp.clone(),
+                peer_id,
+                peer_permissions,
+                remote_ip: meta.remote_ip,
+                path_kind: meta.path_kind,
+                peer_name: meta.peer_name,
+                peer_os: meta.peer_os,
+                peer_device_id: meta.peer_device_id,
+            })
+        }
         Some(status) => {
             entry.cleanup_temp_files();
             let role = entry.role.clone();
+            let audit_events = entry
+                .lifecycle
+                .lock()
+                .ok()
+                .map(|mut l| l.take_audit_events())
+                .unwrap_or_default();
+            flush_host_audit(&storage, role.as_deref(), audit_events);
             let exit_code = status.code();
             let last_error = if status.success() {
                 None
             } else {
                 entry.last_error.lock().ok().and_then(|g| g.clone())
             };
-            let _ = slot.take();
-            storage.append_audit_best_effort(
-                "p2p_exit",
-                None,
-                &format!(
-                    "role={} code={}",
-                    role.as_deref().unwrap_or("unknown"),
-                    exit_code
-                        .map(|c| c.to_string())
-                        .unwrap_or_else(|| "signal".into())
-                ),
-            );
+            if !entry.exit_reported {
+                entry.exit_reported = true;
+                storage.append_audit_best_effort(
+                    "p2p_exit",
+                    None,
+                    &format!(
+                        "role={} code={}",
+                        role.as_deref().unwrap_or("unknown"),
+                        exit_code
+                            .map(|c| c.to_string())
+                            .unwrap_or_else(|| "signal".into())
+                    ),
+                );
+            }
             Ok(P2pStatusDto {
                 running: false,
                 exit_code,
                 last_error,
                 role,
+                phase: if status.success() { "stopped" } else { "error" }.into(),
+                receiving: false,
+                host_otp: None,
+                peer_id: None,
+                peer_permissions: None,
+                remote_ip: None,
+                path_kind: None,
+                peer_name: None,
+                peer_os: None,
+                peer_device_id: None,
             })
         }
     }
+}
+
+#[tauri::command]
+pub fn set_windows_notifications(state: tauri::State<ViewerProcess>, enabled: bool) {
+    state
+        .windows_notifications
+        .store(enabled, Ordering::Release);
+}
+
+#[tauri::command]
+pub fn notify_windows(
+    state: tauri::State<ViewerProcess>,
+    title: String,
+    body: String,
+    warning: Option<bool>,
+) {
+    if !state.windows_notifications.load(Ordering::Acquire) {
+        return;
+    }
+    crate::notifications::show_windows_notification(&title, &body, warning.unwrap_or(false));
 }
 
 #[tauri::command]
