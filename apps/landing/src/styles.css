@@ -1728,6 +1728,25 @@ code {
   overflow-y: auto;
   overflow-x: hidden;
   padding: 4px 8px 10px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(24, 37, 29, 0.28) transparent;
+}
+
+.cd-combobox-list::-webkit-scrollbar {
+  width: 6px;
+}
+
+.cd-combobox-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.cd-combobox-list::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(24, 37, 29, 0.26);
+}
+
+.cd-combobox-list::-webkit-scrollbar-thumb:hover {
+  background: var(--emerald);
 }
 
 .cd-combobox-group {

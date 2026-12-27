@@ -35,6 +35,7 @@ import {
   WindowsIcon,
 } from './shared/ui/icons';
 import { formatStarCount, useGitHubStars } from './shared/lib/useGitHubStars';
+import { useLatestRelease } from './shared/lib/useLatestRelease';
 
 const NAV_LINKS = [
   { href: '#funciones', label: 'Funciones' },
@@ -50,6 +51,8 @@ export default function App() {
   const [openFaq, setOpenFaq] = useState<number | null>(0);
   const [wordmarkPos, setWordmarkPos] = useState({ x: 50, y: 50 });
   const { stars, bumped, markOutboundClick } = useGitHubStars();
+  const { release, groups: downloadGroups } = useLatestRelease();
+  const releaseUrl = release.htmlUrl || RELEASES_URL;
 
   const progressBarRef = useRef<HTMLDivElement>(null);
   const heroRef = useRef<HTMLElement>(null);
@@ -165,6 +168,8 @@ export default function App() {
             </nav>
             <DownloadCombobox
               label="Descargar"
+              tagName={release.tagName}
+              groups={downloadGroups}
               size="sm"
               className="nav-cta"
               align="end"
@@ -216,7 +221,12 @@ export default function App() {
             </p>
 
             <div className="hero-ctas hero-anim d-2">
-              <DownloadCombobox label="Descargar v0.1.0" size="lg" />
+              <DownloadCombobox
+                label={`Descargar ${release.tagName}`}
+                tagName={release.tagName}
+                groups={downloadGroups}
+                size="lg"
+              />
               <Button asChild variant="outline" size="lg" className="github-star-btn">
                 <a
                   href={REPO_URL}
@@ -474,36 +484,51 @@ export default function App() {
             </Reveal>
 
             <div className="platforms-grid">
-              {PLATFORMS.map((platform, idx) => (
-                <Reveal
-                  key={platform.id}
-                  delay={idx * 75}
-                  className={`platform-card ${platform.available ? 'is-primary' : ''}`}
-                >
-                  <div className="platform-top">
-                    <span className="platform-icon">{platformIcon(platform.id)}</span>
-                    <span className="platform-status">{platform.status}</span>
-                  </div>
-                  <h3>{platform.name}</h3>
-                  <p>{platform.description}</p>
-                  <ul>
-                    {platform.artifacts.map(item => (
-                      <li key={item}>{item}</li>
-                    ))}
-                  </ul>
-                  <Button
-                    asChild
-                    variant={platform.available ? 'default' : 'outline'}
-                    size="sm"
-                    className="platform-btn"
+              {PLATFORMS.map((platform, idx) => {
+                const winGroup = downloadGroups.find(g => g.id === 'windows');
+                const isWin = platform.id === 'windows';
+                const status = isWin ? `Disponible ${release.tagName}` : platform.status;
+                const actionLabel = isWin ? `Descargar ${release.tagName}` : platform.actionLabel;
+                const href = isWin ? releaseUrl : platform.href;
+                const artifacts =
+                  isWin && winGroup && winGroup.items.length > 0
+                    ? winGroup.items.map(item =>
+                        item.size
+                          ? `${item.label.replace(/^Instalador |^Versión |^Servidor /, '')} (${item.size})`
+                          : item.label,
+                      )
+                    : platform.artifacts;
+                return (
+                  <Reveal
+                    key={platform.id}
+                    delay={idx * 75}
+                    className={`platform-card ${platform.available ? 'is-primary' : ''}`}
                   >
-                    <a href={platform.href} target="_blank" rel="noreferrer">
-                      {platform.actionLabel}
-                      <ArrowUpRight size={16} strokeWidth={2.6} />
-                    </a>
-                  </Button>
-                </Reveal>
-              ))}
+                    <div className="platform-top">
+                      <span className="platform-icon">{platformIcon(platform.id)}</span>
+                      <span className="platform-status">{status}</span>
+                    </div>
+                    <h3>{platform.name}</h3>
+                    <p>{platform.description}</p>
+                    <ul>
+                      {artifacts.map(item => (
+                        <li key={item}>{item}</li>
+                      ))}
+                    </ul>
+                    <Button
+                      asChild
+                      variant={platform.available ? 'default' : 'outline'}
+                      size="sm"
+                      className="platform-btn"
+                    >
+                      <a href={href} target="_blank" rel="noreferrer">
+                        {actionLabel}
+                        <ArrowUpRight size={16} strokeWidth={2.6} />
+                      </a>
+                    </Button>
+                  </Reveal>
+                );
+              })}
             </div>
           </div>
         </section>
@@ -557,7 +582,9 @@ export default function App() {
             <p>Gratis, abierto bajo AGPL-3.0 y listo para probar entre dos PCs Windows.</p>
             <div className="hero-ctas">
               <DownloadCombobox
-                label="Descargar v0.1.0"
+                label={`Descargar ${release.tagName}`}
+                tagName={release.tagName}
+                groups={downloadGroups}
                 size="lg"
                 side="top"
                 className="cta-dark-btn"
@@ -583,7 +610,7 @@ export default function App() {
                 Sin cuentas ni nube.
               </strong>
               <div className="footer-store-row">
-                <a href={RELEASES_URL} target="_blank" rel="noreferrer" className="store-badge">
+                <a href={releaseUrl} target="_blank" rel="noreferrer" className="store-badge">
                   <WindowsIcon size={20} />
                   <span>
                     <small>Disponible en</small>

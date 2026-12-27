@@ -8,6 +8,8 @@ on:
       - 'package.json'
       - 'package-lock.json'
       - '.github/workflows/pages.yml'
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -29,6 +31,16 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci
+      - name: Snapshot latest GitHub release
+        run: |
+          RAW="$(curl -fsSL -H 'Accept: application/vnd.github+json' \
+            'https://api.github.com/repos/${{ github.repository }}/releases/latest' || true)"
+          if [ -n "$RAW" ]; then
+            JSON="$(printf '%s' "$RAW" | jq -ce '{tag_name, html_url, assets: [.assets[] | {name, size, browser_download_url}]}' || true)"
+            if [ -n "$JSON" ]; then
+              echo "VITE_LATEST_RELEASE=$JSON" >> "$GITHUB_ENV"
+            fi
+          fi
       - run: npm run build:landing
       - name: Disable Jekyll processing
         run: touch apps/landing/dist/.nojekyll

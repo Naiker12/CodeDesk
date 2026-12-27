@@ -4,7 +4,6 @@
 import { ArrowDown, ArrowUpRight, Download, ShieldCheck } from 'lucide-react';
 import { useState } from 'react';
 import {
-  DOWNLOAD_GROUPS,
   type DownloadGroup,
   type DownloadOption,
 } from '../data/content';
@@ -59,6 +58,8 @@ function runDownloadOption(option: DownloadOption) {
 
 export interface DownloadComboboxProps {
   label: string;
+  tagName: string;
+  groups: readonly DownloadGroup[];
   size?: ButtonProps['size'];
   variant?: ButtonProps['variant'];
   className?: string;
@@ -68,11 +69,13 @@ export interface DownloadComboboxProps {
 }
 
 /**
- * Popup Combobox (built on @base-ui/react) exposing every real v0.1.0 release
+ * Popup Combobox (built on @base-ui/react) exposing every real release
  * download ordered and grouped by platform, with instant search filtering.
  */
 export function DownloadCombobox({
   label,
+  tagName,
+  groups,
   size = 'lg',
   variant = 'default',
   className,
@@ -85,7 +88,7 @@ export function DownloadCombobox({
 
   return (
     <Combobox
-      items={DOWNLOAD_GROUPS}
+      items={groups}
       open={open}
       onOpenChange={(nextOpen: boolean) => {
         setOpen(nextOpen);
@@ -116,7 +119,7 @@ export function DownloadCombobox({
 
       <ComboboxContent side={side} align={align}>
         <div className="cd-combobox-head">
-          <strong>Descargas v0.1.0</strong>
+          <strong>Descargas {tagName}</strong>
           <span>Ordenadas por plataforma</span>
         </div>
 
