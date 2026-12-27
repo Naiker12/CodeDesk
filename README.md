@@ -229,7 +229,7 @@ El perfil `[profile.release]` ya incluye `lto = true`, `codegen-units = 1` y `st
 npm run release:windows
 ```
 
-Consulta la guía completa de versionado, tags (`v0.1.0`) y pruebas entre dos PCs en [docs/release-and-testing.md](docs/release-and-testing.md).
+Consulta la guía completa de versionado, tags (`v0.2.0`) y pruebas entre dos PCs en [docs/release-and-testing.md](docs/release-and-testing.md).
 
 ---
 
@@ -257,7 +257,7 @@ Estado verificado en el último corte local: **79 pruebas Rust** (77 por defecto
 - [docs/p2p-iroh.md](docs/p2p-iroh.md) — Red P2P `iroh`, SPAKE2 y pruebas loopback.
 - [docs/threat-model.md](docs/threat-model.md) — Modelo de amenazas y mitigaciones.
 - [docs/agent-uac.md](docs/agent-uac.md) — Arquitectura del servicio auxiliar para UAC y ventanas elevadas.
-- [docs/release-and-testing.md](docs/release-and-testing.md) — Release `v0.1.0`, empaquetado NSIS/MSI/portable y guía de pruebas en dos PCs Windows.
+- [docs/release-and-testing.md](docs/release-and-testing.md) — Release `v0.2.0`, empaquetado NSIS/MSI/portable y guía de pruebas en dos PCs Windows.
 - [docs/phase-verification.md](docs/phase-verification.md) — Checklist de pruebas finales.
 - [CONTRIBUTING.md](CONTRIBUTING.md) y [SECURITY.md](SECURITY.md).
 

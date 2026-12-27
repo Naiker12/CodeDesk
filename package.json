@@ -1,5 +1,5 @@
 {
-  "name": "codedesk", "private": true, "version": "0.1.0", "type": "module",
+  "name": "codedesk", "private": true, "version": "0.2.0", "type": "module",
   "workspaces": ["apps/desktop", "apps/landing"],
   "scripts": {
     "dev": "npm run dev -w @codedesk/desktop",

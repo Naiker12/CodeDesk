@@ -708,7 +708,7 @@ export default function App() {
           <ShieldCheck size={12} />
           Permisos bajo tu control
           <span className="statusbar-divider" />
-          CodeDesk 0.1.0
+          CodeDesk 0.2.0
         </span>
       </div>
 

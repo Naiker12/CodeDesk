@@ -4,13 +4,15 @@
 
 | Elemento | Estado actual |
 | --- | --- |
-| Versión | `0.1.0` (`Cargo.toml`, `package.json`, `apps/desktop/package.json`, `tauri.conf.json`) |
+| Versión | `0.2.0` (`Cargo.toml`, `package.json`, `apps/desktop/package.json`, `tauri.conf.json`) |
 | Windows `x86_64` | **Listo** — instalador NSIS (`.exe`), MSI (`.msi`), versión portable (`.zip`) y `codedesk-rendezvous.exe` |
 | Linux `x86_64` | **Solo servidor rendezvous** (`codedesk-rendezvous-*.tar.gz` y Docker). La app de escritorio requiere adaptadores nativos de captura/input/keystore. |
 | macOS `arm64` | **Solo servidor rendezvous** (`codedesk-rendezvous-*.tar.gz`). La app de escritorio requiere ScreenCaptureKit/CGEvent/Keychain y firma Apple. |
 | Android / iOS | Pendiente (siguiente fase) |
 
-> **Nota sobre firma de código:** los ejecutables de esta v0.1.0 no están firmados todavía. En un segundo PC con Windows aparecerá la advertencia de **SmartScreen** (*Más información → Ejecutar de todas formas*). Para distribución pública se evaluará un programa OSS como SignPath Foundation.
+> **Nota sobre firma de código:** los ejecutables de esta v0.2.0 no están firmados todavía. En un segundo PC con Windows aparecerá la advertencia de **SmartScreen** (*Más información → Ejecutar de todas formas*). Para distribución pública se evaluará un programa OSS como SignPath Foundation.
+
+> **Cambios incompatibles en v0.2.0:** el protocolo vigente es `codedesk/5` (no conecta con clientes `v0.1.0` / `codedesk/1`). Actualiza también `codedesk-rendezvous` al mismo tag porque ahora exige registro firmado con Ed25519 (`/v2`). El servicio `apps/agent` (UAC / acceso desatendido) sigue siendo **experimental**.
 
 ## 2. Cómo se empaqueta `codedesk-viewer.exe`
 
@@ -26,23 +28,23 @@ npm run release:windows
 ```
 
 Genera en `dist-release/`:
-- `CodeDesk-v0.1.0-portable-windows-x64.zip` (`codedesk-desktop.exe` + `codedesk-viewer.exe` + `LICENSE` + `NOTICE`).
-- `codedesk-rendezvous-v0.1.0-x86_64-pc-windows-msvc.exe`.
+- `CodeDesk-v0.2.0-portable-windows-x64.zip` (`codedesk-desktop.exe` + `codedesk-viewer.exe` + `LICENSE` + `NOTICE`).
+- `codedesk-rendezvous-v0.2.0-x86_64-pc-windows-msvc.exe`.
 - `SHA256SUMS.txt`.
 - Además de los instaladores NSIS/MSI en `target/release/bundle/`.
 
-## 4. Publicar tag y GitHub Release (`v0.1.0`)
+## 4. Publicar tag y GitHub Release (`v0.2.0`)
 
 Cuando revises los cambios y quieras publicar:
 
 ```powershell
 git add .
-git commit -m "release: v0.1.0"
-git tag -a v0.1.0 -m "CodeDesk v0.1.0"
+git commit -m "release: v0.2.0"
+git tag -a v0.2.0 -m "CodeDesk v0.2.0"
 git push -u origin main --tags
 ```
 
-Al subir un tag `v*.*.*`, el workflow [release.yml](../.github/workflows/release.yml) ejecuta todas las pruebas, compila en `--release` (`lto = true`, `codegen-units = 1`, `strip = true`), genera los instaladores NSIS/MSI + portable ZIP + `codedesk-rendezvous.exe` + `SHA256SUMS.txt` y publica la **GitHub Release** automáticamente.
+Al subir un tag `v*.*.*`, el workflow [release.yml](../.github/workflows/release.yml) ejecuta todas las pruebas, compila en `--release` (`lto = true`, `codegen-units = 1`, `strip = true`), genera los instaladores NSIS/MSI + portable ZIP + `codedesk-rendezvous.exe` + `SHA256SUMS.txt` y publica la **GitHub Release** automáticamente. Los tags con sufijo (`v0.2.0-rc.1`, `v0.2.0-beta.1`) se marcan automáticamente como *pre-release*.
 
 ## 5. Probar entre dos PCs Windows
 
