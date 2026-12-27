@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { ArrowDown, ArrowUpRight, Download, ShieldCheck } from 'lucide-react';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import {
   type DownloadGroup,
   type DownloadOption,
@@ -66,6 +66,10 @@ export interface DownloadComboboxProps {
   align?: 'start' | 'center' | 'end';
   side?: 'top' | 'bottom';
   triggerIconSize?: number;
+  triggerIcon?: ReactNode;
+  subtitle?: string;
+  searchPlaceholder?: string;
+  showFooterLink?: boolean;
 }
 
 /**
@@ -82,6 +86,10 @@ export function DownloadCombobox({
   align = 'center',
   side = 'bottom',
   triggerIconSize = 18,
+  triggerIcon,
+  subtitle = 'Ordenadas por plataforma',
+  searchPlaceholder = 'Buscar Windows, Linux, macOS, portable, SHA...',
+  showFooterLink = true,
 }: DownloadComboboxProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -112,7 +120,7 @@ export function DownloadCombobox({
       <ComboboxTrigger
         render={<Button type="button" variant={variant} size={size} className={className} />}
       >
-        <WindowsIcon size={triggerIconSize} />
+        {triggerIcon ?? <WindowsIcon size={triggerIconSize} />}
         <span>{label}</span>
         <ComboboxIcon />
       </ComboboxTrigger>
@@ -120,11 +128,11 @@ export function DownloadCombobox({
       <ComboboxContent side={side} align={align}>
         <div className="cd-combobox-head">
           <strong>Descargas {tagName}</strong>
-          <span>Ordenadas por plataforma</span>
+          <span>{subtitle}</span>
         </div>
 
         <ComboboxInput
-          placeholder="Buscar Windows, Linux, macOS, portable, SHA..."
+          placeholder={searchPlaceholder}
           showClear={query.length > 0}
           onClear={() => setQuery('')}
         />
@@ -167,13 +175,15 @@ export function DownloadCombobox({
 
         <div className="cd-combobox-foot">
           <span>Usa ↑ ↓ para navegar · Enter para elegir</span>
-          <a
-            href="#descargas"
-            onClick={() => setOpen(false)}
-          >
-            Ver matriz completa
-            <ArrowDown size={12} strokeWidth={2.6} aria-hidden="true" />
-          </a>
+          {showFooterLink && (
+            <a
+              href="#descargas"
+              onClick={() => setOpen(false)}
+            >
+              Ver matriz completa
+              <ArrowDown size={12} strokeWidth={2.6} aria-hidden="true" />
+            </a>
+          )}
         </div>
       </ComboboxContent>
     </Combobox>

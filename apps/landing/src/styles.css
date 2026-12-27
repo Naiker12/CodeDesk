@@ -141,6 +141,23 @@ code {
   transform: translateY(0) scale(0.985);
 }
 
+.button:disabled {
+  cursor: not-allowed;
+  opacity: 0.56;
+  transform: none;
+  box-shadow: none;
+}
+
+.button-outline:disabled {
+  border-color: var(--border);
+  background: #f0f3ec;
+  color: var(--muted);
+}
+
+.button-outline:disabled:hover {
+  background: #f0f3ec;
+}
+
 .button-primary {
   background: var(--emerald);
   color: #ffffff;
@@ -947,6 +964,29 @@ code {
 .platform-card.is-primary {
   background: var(--mint);
   border-color: var(--pine);
+}
+
+.platform-card.is-disabled {
+  opacity: 0.82;
+  background: #f3f5ef;
+}
+
+.platform-card.is-disabled:hover {
+  transform: none;
+  border-color: var(--border);
+}
+
+.platform-card.is-disabled .platform-icon {
+  background: #dde4d9;
+  color: var(--muted);
+}
+
+.platform-card.is-disabled:hover .platform-icon {
+  transform: none;
+}
+
+.platform-card.is-disabled::after {
+  display: none;
 }
 
 .platform-top {

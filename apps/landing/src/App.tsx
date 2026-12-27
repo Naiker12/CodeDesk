@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Naiker Codes
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { ArrowRight, ArrowUpRight, Menu, X } from 'lucide-react';
+import { ArrowRight, ArrowUpRight, Download, Menu, X } from 'lucide-react';
 import { useEffect, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
 import { Counter } from './components/Counter';
 import { DownloadCombobox } from './components/DownloadCombobox';
@@ -139,11 +139,11 @@ export default function App() {
     });
   }
 
-  function platformIcon(id: string) {
-    if (id === 'windows') return <WindowsIcon size={22} />;
-    if (id === 'linux') return <LinuxIcon size={22} />;
-    if (id === 'macos') return <AppleIcon size={22} />;
-    return <MobileIcon size={22} />;
+  function platformIcon(id: string, size = 22) {
+    if (id === 'windows') return <WindowsIcon size={size} />;
+    if (id === 'linux') return <LinuxIcon size={size} />;
+    if (id === 'macos') return <AppleIcon size={size} />;
+    return <MobileIcon size={size} />;
   }
 
   return (
@@ -485,14 +485,16 @@ export default function App() {
 
             <div className="platforms-grid">
               {PLATFORMS.map((platform, idx) => {
-                const winGroup = downloadGroups.find(g => g.id === 'windows');
+                const group = downloadGroups.find(g => g.id === platform.id);
+                const downloadItems =
+                  group?.items.filter(item => item.action === 'download') ?? [];
                 const isWin = platform.id === 'windows';
+                const isDisabled = Boolean(platform.disabled) || (!isWin && downloadItems.length === 0);
                 const status = isWin ? `Disponible ${release.tagName}` : platform.status;
                 const actionLabel = isWin ? `Descargar ${release.tagName}` : platform.actionLabel;
-                const href = isWin ? releaseUrl : platform.href;
                 const artifacts =
-                  isWin && winGroup && winGroup.items.length > 0
-                    ? winGroup.items.map(item =>
+                  group && downloadItems.length > 0 && isWin
+                    ? downloadItems.map(item =>
                         item.size
                           ? `${item.label.replace(/^Instalador |^Versión |^Servidor /, '')} (${item.size})`
                           : item.label,
@@ -502,7 +504,7 @@ export default function App() {
                   <Reveal
                     key={platform.id}
                     delay={idx * 75}
-                    className={`platform-card ${platform.available ? 'is-primary' : ''}`}
+                    className={`platform-card ${platform.available ? 'is-primary' : ''} ${isDisabled ? 'is-disabled' : ''}`}
                   >
                     <div className="platform-top">
                       <span className="platform-icon">{platformIcon(platform.id)}</span>
@@ -515,17 +517,53 @@ export default function App() {
                         <li key={item}>{item}</li>
                       ))}
                     </ul>
-                    <Button
-                      asChild
-                      variant={platform.available ? 'default' : 'outline'}
-                      size="sm"
-                      className="platform-btn"
-                    >
-                      <a href={href} target="_blank" rel="noreferrer">
-                        {actionLabel}
-                        <ArrowUpRight size={16} strokeWidth={2.6} />
-                      </a>
-                    </Button>
+                    {isDisabled ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="platform-btn"
+                        disabled
+                      >
+                        {platform.actionLabel}
+                      </Button>
+                    ) : group && downloadItems.length > 1 ? (
+                      <DownloadCombobox
+                        label={actionLabel}
+                        tagName={release.tagName}
+                        groups={[{ id: group.id, label: group.label, items: downloadItems }]}
+                        size="sm"
+                        variant={platform.available ? 'default' : 'outline'}
+                        className="platform-btn"
+                        triggerIcon={platformIcon(platform.id, 15)}
+                        subtitle="Elige tu variante"
+                        searchPlaceholder={`Buscar variante de ${platform.name}…`}
+                        showFooterLink={false}
+                        align={platform.id === 'macos' ? 'end' : 'start'}
+                      />
+                    ) : downloadItems.length === 1 ? (
+                      <Button
+                        asChild
+                        variant={platform.available ? 'default' : 'outline'}
+                        size="sm"
+                        className="platform-btn"
+                      >
+                        <a href={downloadItems[0].href} download rel="noopener noreferrer">
+                          <Download size={15} strokeWidth={2.5} aria-hidden="true" />
+                          Descargar
+                        </a>
+                      </Button>
+                    ) : (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="platform-btn"
+                        disabled
+                      >
+                        Trabajando
+                      </Button>
+                    )}
                   </Reveal>
                 );
               })}

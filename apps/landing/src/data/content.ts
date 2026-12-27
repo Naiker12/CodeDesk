@@ -305,6 +305,7 @@ export interface PlatformCard {
   name: string;
   status: string;
   available: boolean;
+  disabled?: boolean;
   description: string;
   artifacts: readonly string[];
   actionLabel: string;
@@ -329,8 +330,8 @@ export const PLATFORMS: readonly PlatformCard[] = [
     available: false,
     description: 'Servidor rendezvous autohospedable en binario y Docker + Caddy HTTPS. App en ruta.',
     artifacts: ['codedesk-rendezvous-*.tar.gz', 'Docker + Caddy HTTPS'],
-    actionLabel: 'Ver deploy',
-    href: `${REPO_URL}/tree/main/deploy`,
+    actionLabel: 'Descargar',
+    href: `${RELEASE_DL_BASE}/codedesk-rendezvous-v0.1.0-x86_64-unknown-linux-gnu.tar.gz`,
   },
   {
     id: 'macos',
@@ -339,18 +340,19 @@ export const PLATFORMS: readonly PlatformCard[] = [
     available: false,
     description: 'CLI de servidor rendezvous listo. App de escritorio en ruta (ScreenCaptureKit).',
     artifacts: ['codedesk-rendezvous-arm64', 'App gráfica en hoja de ruta'],
-    actionLabel: 'Ver repositorio',
-    href: REPO_URL,
+    actionLabel: 'Descargar',
+    href: `${RELEASE_DL_BASE}/codedesk-rendezvous-v0.1.0-aarch64-apple-darwin.tar.gz`,
   },
   {
     id: 'mobile',
     name: 'Android / iOS',
-    status: 'Hoja de ruta',
+    status: 'Trabajando',
     available: false,
-    description: 'Interfaz web adaptable (390×844) verificada. Clientes nativos en siguiente fase.',
-    artifacts: ['UI responsive verificada', 'Controlador móvil en plan'],
-    actionLabel: 'Ver hoja de ruta',
-    href: `${REPO_URL}#hoja-de-ruta-pendiente`,
+    disabled: true,
+    description: 'Aún sin app nativa ni diseño móvil definitivo. Seguimos trabajando en el cliente.',
+    artifacts: ['UI responsive verificada', 'App Android en desarrollo'],
+    actionLabel: 'Trabajando',
+    href: '',
   },
 ];
 
