@@ -1,0 +1,266 @@
+{
+  "generated_at": "2026-12-27T22:16:48.894Z",
+  "duration_seconds": 6,
+  "include_relay": false,
+  "scope": "Windows native processes on loopback with synthetic pattern; does NOT replace a two-PC cross-network session or optical photodiode input-to-photon measurement.",
+  "scenarios": [
+    {
+      "name": "640x360-h264-sw-direct",
+      "relay_requested": false,
+      "codec": "h264",
+      "resolution": "640x360",
+      "configured_fps": 30,
+      "requested_bitrate_kbps": 4000,
+      "path_kind": "direct",
+      "has_direct_path": true,
+      "has_relay_path": false,
+      "path_transitions": 0,
+      "fps_encoded_mean": 29.955510280373705,
+      "fps_received_mean": 28.939050424096,
+      "fps_decoded_mean": 28.939050424096,
+      "fps_submitted_mean": 28.277586414402375,
+      "fps_submitted_window_last": 29,
+      "frame_interval_ms": {
+        "samples": 170,
+        "mean_ms": 33.304465882352964,
+        "p50_ms": 33.4778,
+        "p95_ms": 40.3675,
+        "max_ms": 52.5484
+      },
+      "control_rtt_ms": {
+        "samples": 6,
+        "mean_ms": 10.25795,
+        "p50_ms": 8.7265,
+        "p95_ms": 18.636,
+        "max_ms": 18.636
+      },
+      "quic_rtt_ms": {
+        "samples": 13,
+        "mean_ms": 2.5732613846153845,
+        "p50_ms": 2.5105470000000003,
+        "p95_ms": 4.227692,
+        "max_ms": 4.227692
+      },
+      "host_input_to_encode_ms": {
+        "samples": 23,
+        "mean_ms": 32.162904347826085,
+        "p50_ms": 34.083000000000006,
+        "p95_ms": 42.9803,
+        "max_ms": 48.722
+      },
+      "input_to_recv_ms": {
+        "samples": 23,
+        "mean_ms": 34.58237826086956,
+        "p50_ms": 36.5629,
+        "p95_ms": 45.305400000000006,
+        "max_ms": 51.0812
+      },
+      "input_to_present_ms": {
+        "samples": 22,
+        "mean_ms": 37.052795454545446,
+        "p50_ms": 38.1,
+        "p95_ms": 47.5007,
+        "max_ms": 54.045
+      },
+      "probes_sent": 23,
+      "probes_completed": 22,
+      "probes_timed_out": 1,
+      "visual_probes_verified": 22,
+      "visual_probes_failed": 0,
+      "host_encode_ms": {
+        "samples": 176,
+        "mean_ms": 5.991156818181818,
+        "p50_ms": 5.163,
+        "p95_ms": 11.4003,
+        "max_ms": 25.8331
+      },
+      "viewer_decode_ms": {
+        "samples": 175,
+        "mean_ms": 0.7043337142857143,
+        "p50_ms": 0.5828,
+        "p95_ms": 1.4203,
+        "max_ms": 4.896400000000001
+      },
+      "bytes_sent": 16081,
+      "frames_dropped_backpressure": 0,
+      "lost_packets": 0,
+      "packet_loss_ratio": 0,
+      "zero_copy_gpu": false,
+      "gpu_pattern_verified": true,
+      "encoder_backend": "OpenH264 software",
+      "decoder_backend": "OpenH264 software"
+    },
+    {
+      "name": "1920x1080-h264-sw-direct",
+      "relay_requested": false,
+      "codec": "h264",
+      "resolution": "1920x1080",
+      "configured_fps": 30,
+      "requested_bitrate_kbps": 8000,
+      "path_kind": "direct",
+      "has_direct_path": true,
+      "has_relay_path": false,
+      "path_transitions": 0,
+      "fps_encoded_mean": 20.50128980840049,
+      "fps_received_mean": 19.652170985154815,
+      "fps_decoded_mean": 19.652170985154815,
+      "fps_submitted_mean": 16.86811342892455,
+      "fps_submitted_window_last": 0,
+      "frame_interval_ms": {
+        "samples": 102,
+        "mean_ms": 45.64280294117647,
+        "p50_ms": 36.3041,
+        "p95_ms": 81.1373,
+        "max_ms": 129.7061
+      },
+      "control_rtt_ms": {
+        "samples": 6,
+        "mean_ms": 12.200249999999999,
+        "p50_ms": 11.8036,
+        "p95_ms": 17.1731,
+        "max_ms": 17.1731
+      },
+      "quic_rtt_ms": {
+        "samples": 13,
+        "mean_ms": 4.640860153846154,
+        "p50_ms": 4.7146289999999995,
+        "p95_ms": 6.380115,
+        "max_ms": 6.380115
+      },
+      "host_input_to_encode_ms": {
+        "samples": 23,
+        "mean_ms": 108.30664347826085,
+        "p50_ms": 101.7121,
+        "p95_ms": 168.6988,
+        "max_ms": 182.0449
+      },
+      "input_to_recv_ms": {
+        "samples": 23,
+        "mean_ms": 111.51532173913043,
+        "p50_ms": 104.421,
+        "p95_ms": 172.7031,
+        "max_ms": 185.9546
+      },
+      "input_to_present_ms": {
+        "samples": 19,
+        "mean_ms": 115.46238421052631,
+        "p50_ms": 110.26320000000001,
+        "p95_ms": 180.8879,
+        "max_ms": 180.8879
+      },
+      "probes_sent": 23,
+      "probes_completed": 19,
+      "probes_timed_out": 0,
+      "visual_probes_verified": 19,
+      "visual_probes_failed": 0,
+      "host_encode_ms": {
+        "samples": 122,
+        "mean_ms": 44.34385737704919,
+        "p50_ms": 33.3589,
+        "p95_ms": 92.8985,
+        "max_ms": 142.76059999999998
+      },
+      "viewer_decode_ms": {
+        "samples": 120,
+        "mean_ms": 4.670288333333334,
+        "p50_ms": 4.1108,
+        "p95_ms": 7.3642,
+        "max_ms": 27.5138
+      },
+      "bytes_sent": 40705,
+      "frames_dropped_backpressure": 0,
+      "lost_packets": 0,
+      "packet_loss_ratio": 0,
+      "zero_copy_gpu": false,
+      "gpu_pattern_verified": true,
+      "encoder_backend": "OpenH264 software",
+      "decoder_backend": "OpenH264 software"
+    },
+    {
+      "name": "1920x1080-h264-hw-direct",
+      "relay_requested": false,
+      "codec": "h264-hw",
+      "resolution": "1920x1080",
+      "configured_fps": 30,
+      "requested_bitrate_kbps": 8000,
+      "path_kind": "direct",
+      "has_direct_path": true,
+      "has_relay_path": false,
+      "path_transitions": 0,
+      "fps_encoded_mean": 28.501659977152798,
+      "fps_received_mean": 27.56829723735287,
+      "fps_decoded_mean": 27.56829723735287,
+      "fps_submitted_mean": 26.742899116474042,
+      "fps_submitted_window_last": 27,
+      "frame_interval_ms": {
+        "samples": 161,
+        "mean_ms": 33.08659751552794,
+        "p50_ms": 33.001999999999995,
+        "p95_ms": 47.592000000000006,
+        "max_ms": 48.9048
+      },
+      "control_rtt_ms": {
+        "samples": 6,
+        "mean_ms": 12.429216666666667,
+        "p50_ms": 9.1666,
+        "p95_ms": 17.18,
+        "max_ms": 17.18
+      },
+      "quic_rtt_ms": {
+        "samples": 13,
+        "mean_ms": 4.479528230769231,
+        "p50_ms": 4.5259,
+        "p95_ms": 5.857486000000001,
+        "max_ms": 5.857486000000001
+      },
+      "host_input_to_encode_ms": {
+        "samples": 23,
+        "mean_ms": 45.42477391304348,
+        "p50_ms": 38.3733,
+        "p95_ms": 61.1202,
+        "max_ms": 305.1753
+      },
+      "input_to_recv_ms": {
+        "samples": 23,
+        "mean_ms": 53.098004347826084,
+        "p50_ms": 41.0423,
+        "p95_ms": 175.4577,
+        "max_ms": 309.20579999999995
+      },
+      "input_to_present_ms": {
+        "samples": 22,
+        "mean_ms": 54.86765909090907,
+        "p50_ms": 35.9821,
+        "p95_ms": 50.5173,
+        "max_ms": 440.8559
+      },
+      "probes_sent": 23,
+      "probes_completed": 22,
+      "probes_timed_out": 1,
+      "visual_probes_verified": 22,
+      "visual_probes_failed": 0,
+      "host_encode_ms": {
+        "samples": 169,
+        "mean_ms": 7.869704142011832,
+        "p50_ms": 7.838100000000001,
+        "p95_ms": 9.079600000000001,
+        "max_ms": 9.638900000000001
+      },
+      "viewer_decode_ms": {
+        "samples": 167,
+        "mean_ms": 0.6769964071856288,
+        "p50_ms": 0.4718,
+        "p95_ms": 0.9978,
+        "max_ms": 15.8355
+      },
+      "bytes_sent": 4605608,
+      "frames_dropped_backpressure": 0,
+      "lost_packets": 0,
+      "packet_loss_ratio": 0,
+      "zero_copy_gpu": true,
+      "gpu_pattern_verified": true,
+      "encoder_backend": "Media Foundation hardware D3D11: Intel® Quick Sync Video H.264 Encoder MFT",
+      "decoder_backend": "Media Foundation DXVA D3D11: Microsoft H264 Video Decoder MFT"
+    }
+  ]
+}

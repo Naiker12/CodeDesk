@@ -1,33 +1,36 @@
-# Validación de esta base
+# Validación
 
-Comprobaciones ejecutadas en Windows el 27 de diciembre de 2026:
+Comprobaciones de recepción, consentimiento y seguridad del rendezvous (Sprints 1 y 2), ejecutadas en Windows el 27 de diciembre de 2026:
 
-- Build de producción React/TypeScript: correcto.
-- Vitest: 3 pruebas correctas (validación de IDs y ciclo de sesión demo).
-- Rust: 29 pruebas ordinarias correctas en dominio, aplicación, protocolo, captura, códec y viewer. La prueba adicional del shell también pasa. La prueba que requiere hardware está ignorada en CI normal y se ejecutó explícitamente en este equipo: correcta. Total local: 31 pruebas Rust distintas.
-- Playwright en Chrome: 4 escenarios correctos (ayuda para abrir captura nativa desde navegador; flujo de sesión; contactos, tema y persistencia; escritorio y móvil sin desbordamiento horizontal).
-- Cargo check de Tauri y viewer wgpu: correcto.
-- npm audit tras actualizar herramientas: 0 vulnerabilidades reportadas.
-- `cargo build -p codedesk-viewer`: ejecutable nativo generado.
-- Prueba GPU con `--test-pattern --verify-render`: correcta; colores y orientación comprobados leyendo muestras del render sintético.
-- Captura real con `--monitor 1 --duration-seconds 5`: correcta, sin imágenes guardadas y sin conexión de red.
-- Helper de Tauri: comprobado que reutiliza el Vite ya abierto.
+| Comprobación | Resultado |
+| --- | --- |
+| `npm run build` | Correcto; aviso de tamaño del bundle principal |
+| `npm test` | 14 pruebas correctas |
+| `npm run test:e2e` | 8 escenarios correctos en Chrome |
+| `npm run test:rust` | 83 pruebas ordinarias correctas; 3 interactivas ignoradas |
+| Rust: shell desktop y base agent | 7 y 5 pruebas correctas |
+| Ventana nativa de consentimiento e indicador | Prueba interactiva explícita correcta, sin captura de monitor/audio |
+| Procesos reales con registro firmado y consentimiento | Correcto en loopback, patrón sintético: OTP correcta rechazada sin consentimiento; host sigue disponible; acepta la siguiente. [Informe](benchmarks/sprint2-smoke.json) |
+| Espera larga anterior del Sprint 1 | 610,003 s disponibles, 16 confirmaciones y reinicio en 116 ms. No se repitió la espera de diez minutos en Sprint 2. [Informe](benchmarks/sprint1.json) |
 
-La validación del selector Tauri cubre raw, h264 y h264-hw y rechaza argumentos arbitrarios. Los informes del circuito software están en [rendimiento de video](video-performance.md); el backend Media Foundation/Quick Sync y la comparación actual están en [hardware H.264](hardware-h264.md).
+Las pruebas Rust se reproducen con:
 
-Capturas producidas por las pruebas: inicio oscuro, claro y móvil en `docs/screenshots/`.
+```powershell
+npm run test:rust
+cargo test -p codedesk-desktop -p codedesk-agent
+cargo test -p codedesk-viewer native_consent_indicator_reject_accept_and_stop -- --ignored
+```
 
-## Últimas mediciones locales
+Cubren el mismo host sobreviviendo a un cliente incompatible y tres OTPs erradas, la penalización progresiva antes de autenticar con la correcta, renovación real de presencia con TTL de 2 segundos, separación entre espera y duración del video, y cálculo del estado nativo según confirmación/caducidad del registro. Las pruebas de interfaz cubren la OTP compartida, su bloqueo durante la recepción, restauración de la OTP nativa, recuperación tras error de registro y descarte de consultas atrasadas.
 
-Compilación debug, Intel UHD Graphics 630, backend Vulkan. Son muestras funcionales, sin carga visual controlada ni medición física de pantalla; no son un benchmark de producción.
+El Sprint 2 añade pruebas de consentimiento pendiente/rechazado antes de permitir acceso, permisos limitados por el host, identidades completas en sesiones, firmas y challenges de un solo uso, propiedad persistente tras caducidad/borrado/reinicio y límites de concurrencia/consultas. La ventana nativa se verifica visible, con Rechazar, caducidad, Aceptar e indicador con Terminar sesión. La interfaz web comprueba estado pendiente y aviso de sesión activa. Compatibilidad y alcance en [Sprint 2](sprint2.md).
 
-| Fuente | Resolución | Fuente activa | Cuadros recibidos | Enviados al render | Media callback → submit |
-|---|---|---|---|---|---|
-| Patrón sintético | 640×360 | 3,000 s | 70 | 69 | 15,08 ms |
-| Monitor local | 1920×1080 | 5,000 s | 96 | 96 | 34,99 ms |
+`npm run test:sprint1` compila los ejecutables y espera 610 segundos antes de probar una OTP incorrecta, reiniciar inmediatamente el mismo ID y verificar video sintético con la contraseña correcta. Usa un rendezvous HTTP en loopback y archivos de credenciales temporales eliminados al terminar. CI ejecuta una variante de 5 segundos, que no acredita la espera de diez minutos. Diseño y límites en [Sprint 1](sprint1.md).
 
-En el monitor, máximo callback → submit de 59,98 ms y primer cuadro tras 168,50 ms desde solicitar la captura. La comprobación del patrón devolvió `gpu_pattern_verified: true`. Ambos procesos terminaron con código 0 y `error: null`.
+El escenario Playwright de recepción usa una fixture IPC: valida el comportamiento visual, no el arranque e interacción completos de una webview Tauri real. El script nativo sí lanza procesos y conexiones iroh reales. Ninguna de estas comprobaciones equivale a una sesión entre dos PCs en redes distintas; tampoco mide latencia física de entrada a pantalla.
 
-Informes completos: [patrón](native-pattern-report.json) y [monitor](native-monitor-report.json). No contienen píxeles. El acceso al monitor fue rechazado dentro del sandbox y funcionó al ejecutar la misma prueba en la sesión interactiva permitida.
+## Mediciones anteriores de video
 
-Se han validado los circuitos H.264 locales por software y con encoder hardware Media Foundation/Quick Sync, conservando decoder software y render I420 GPU. La comparación hardware más reciente y sus informes están en [hardware H.264](hardware-h264.md). No se han validado transporte, decoder hardware, 60 FPS, latencia de extremo a extremo, sesión entre dos equipos, empaquetado/distribución ni arranque completo del shell Tauri con interacción de su webview. El viewer sí fue ejecutado en GPU y con captura real. Cargo check y la prueba del comando Tauri no equivalen a probar su ejecutable completo en funcionamiento. Los resultados no garantizan ausencia de vulnerabilidades.
+Los informes anteriores de captura y H.264 se conservan en [rendimiento de video](video-performance.md), [hardware H.264](hardware-h264.md) y [benchmarks](benchmarks). Incluyen DXVA/D3D11 y render sin copias de imágenes por CPU; el documento anterior de validación describía únicamente el decoder software y había quedado desactualizado. No se repitieron esas mediciones de rendimiento en este sprint.
+
+La validación no acredita compatibilidad con todas las GPUs, acceso UAC/pantalla de inicio de sesión, despliegue Docker ni ausencia de vulnerabilidades. El rendezvous conserva una política de primer registro del ID y límites por IP TCP; no evita por sí solo ataques distribuidos ni toda enumeración. No se ha realizado una auditoría independiente.

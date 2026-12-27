@@ -1,4 +1,4 @@
-# Protocolo de CodeDesk (`codedesk/1`)
+# Protocolo de CodeDesk (`codedesk/5`)
 
 Especificación fiel a la implementación actual en:
 - [crates/protocol/src/lib.rs](../crates/protocol/src/lib.rs) (framing binario puro, sin red ni SO)
@@ -14,8 +14,8 @@ Especificación fiel a la implementación actual en:
 
 ## 1. Transporte y canales QUIC
 
-- **ALPN:** `codedesk/1`
-- **Versión de protocolo (`VERSION`):** `1` (`u16 LE`)
+- **ALPN:** `codedesk/5`
+- **Versión de protocolo (`VERSION`):** `5` (`u16 LE`)
 - **Cifrado de transporte:** TLS 1.3 obligatorio mediante `iroh` (identidades Ed25519 por par).
 - **Modos de conectividad:**
   - Directo LAN/loopback (`use_relay = false`, `presets::Minimal`).
@@ -74,14 +74,14 @@ Los permisos efectivos siempre son decididos y verificados por el **host** (`Ses
 Cada trama tiene la forma:
 
 ```text
-[version: u16 LE = 1][payload_len: u32 LE][tag: u8][campos...]
+[version: u16 LE = 5][payload_len: u32 LE][tag: u8][campos...]
 ```
 
 Restricción: `1 <= payload_len <= MAX_CONTROL_BYTES`.
 
 | Tag | Variante | Campos tras el `tag` |
 |---|---|---|
-| `1` | `Hello` | `version: u16`, `codecs_len: u8 (1..=8)`, `codecs: [u8; codecs_len]`, `max_width: u32`, `max_height: u32`, `max_fps: u32`, `bitrate_kbps: u32`, `requested_perms: u8`, `pake_len: u8 (1..=128)`, `pake_msg: [u8; pake_len]` |
+| `1` | `Hello` | `version: u16`, `codecs_len: u8 (1..=8)`, `codecs: [u8; codecs_len]`, `max_width: u32`, `max_height: u32`, `max_fps: u32`, `bitrate_kbps: u32`, `requested_perms: u8`, `pake_len: u8 (1..=128)`, `pake_msg: [u8; pake_len]`, `peer_name_len: u8 (<=64)`, `peer_name`, `peer_os_len: u8 (<=48)`, `peer_os`, `peer_id_len: u8 (<=16; vacío o 9 dígitos)`, `peer_device_id` (autodeclarados, nunca usados para autorizar) |
 | `2` | `Negotiated` | `version: u16`, `codec: u8`, `width: u32`, `height: u32`, `fps: u32`, `bitrate_kbps: u32`, `granted_perms: u8`, `pake_len: u8 (1..=128)`, `pake_msg: [u8; pake_len]` |
 | `3` | `Reject` | `version: u16`, `code: u16`, `msg_len: u16 (<= 256)`, `message: UTF-8` |
 | `4` | `RequestKeyframe` | `reason: u8`, `last_good_seq: u64` |
@@ -89,6 +89,16 @@ Restricción: `1 <= payload_len <= MAX_CONTROL_BYTES`.
 | `6` | `AuthConfirm` | `mac: [u8; 32]` |
 | `7` | `AuthOk` | *(sin campos)* |
 | `8` | `ClipboardText` | `len: u32 (<= MAX_CLIPBOARD_BYTES - 16)`, `text: UTF-8` |
+| `9` | `ChatMessage` | `len: u16 (1..=2000)`, `text: UTF-8` |
+| `10` | `ConsentPending` | *(sin campos; autorización local todavía pendiente)* |
+| `11` | `LatencyPing` | `probe_id: u32`, `sent_at_us: u64` |
+| `12` | `LatencyPong` | `probe_id: u32`, `sent_at_us: u64`, `host_processing_us: u64` |
+| `13` | `MonitorList` | `active_index: u8`, `count: u8 (1..=16)`, `monitors: [{index: u8, width: u32, height: u32, name_len: u8 (<=64), name: UTF-8}]` |
+| `14` | `SwitchMonitor` | `index: u8 (1..=16)` |
+| `15` | `MonitorChanged` | `active_index: u8`, `width: u32`, `height: u32`, `ok: u8 (0|1)`, `msg_len: u16 (<=256)`, `message: UTF-8` |
+| `16` | `ReconnectGrant` | `token: [u8; 32]`, `ttl_seconds: u16 (1..=600)` |
+| `17` | `ResumeChallenge` | `nonce: [u8; 32]` |
+| `18` | `ResumeProof` | `mac: [u8; 32]` |
 
 ### Códecs (`WireCodec`) y prioridad de negociación
 1. `H264Hardware = 1` (`"h264-hw"`) — preferido si ambos pares lo ofrecen.
@@ -110,6 +120,8 @@ sequenceDiagram
     V->>H: AuthConfirm (viewer_mac)
     H->>H: Verifica viewer_mac en tiempo constante + AuthRateLimiter
     H->>V: AuthConfirm (host_mac)
+    H->>V: ConsentPending
+    H->>H: Usuario pulsa Aceptar; indicador visible
     H->>V: AuthOk
     V->>V: Verifica host_mac en tiempo constante
 ```
@@ -124,6 +136,7 @@ sequenceDiagram
   - `viewer_mac = blake3_keyed(confirm_key, "viewer-confirm" || transcript_digest)`
   - `host_mac   = blake3_keyed(confirm_key, "host-confirm"   || transcript_digest)`
 - Cualquier diferencia en OTP, `EndpointId`, versión o permisos (`requested_perms` / `granted_perms`) invalida la verificación en tiempo constante (`subtle::ConstantTimeEq`).
+- `AuthOk` solo se envía después del consentimiento local (o tras verificar un `ResumeProof` de un solo uso ligado al mismo `EndpointId` y permisos dentro de la ventana de gracia). Rechazar, cerrar o caducar la solicitud deniega acceso. El cliente espera hasta 75 segundos tras `ConsentPending`; el diálogo expira en 60. Una conexión rechazada no cierra el endpoint del host. Las versiones 1, 2 y 3 son incompatibles.
 
 ---
 
@@ -133,7 +146,7 @@ Cada stream unidireccional de video comienza con una cabecera fija de `34` bytes
 
 | Offset | Tamaño | Campo | Restricción |
 |---|---|---|---|
-| `0..2` | 2 | `version: u16 LE` | `== 1` |
+| `0..2` | 2 | `version: u16 LE` | `== 5` |
 | `2` | 1 | `codec: u8` | `1` o `2` |
 | `3` | 1 | `flags: u8` | `0` (interframe) o `1` (keyframe/IDR) |
 | `4..12` | 8 | `seq: u64 LE` | Secuencia monótona |
@@ -141,7 +154,7 @@ Cada stream unidireccional de video comienza con una cabecera fija de `34` bytes
 | `20..24` | 4 | `width: u32 LE` | Par, `2..=4096` |
 | `24..28` | 4 | `height: u32 LE` | Par, `2..=4096` |
 | `28..32` | 4 | `payload_len: u32 LE` | `1..=16 MiB` |
-| `32..34` | 2 | `reserved: u16 LE` | **Debe ser `0`** |
+| `32..34` | 2 | `probe_id: u16 LE` | `0` sin sonda; `1..=65535` eco de `WireInput::LatencyProbe` |
 
 **Protección de orden (`VideoReorderGuard`):** si el primer cuadro no es keyframe o se detecta un salto en `seq` (o un error de decodificación), descarta cuadros dependientes y emite `RequestKeyframe` hasta recibir un nuevo IDR válido. Los cuadros antiguos (`seq < expected`) se descartan como `DropStale`.
 
@@ -162,6 +175,7 @@ Trama sobre stream unidireccional confiable dedicado:
 | `3` | `PointerWheel` | `dx: i16`, `dy: i16` |
 | `4` | `Key` | `scancode: u16`, `extended: u8 (0|1)`, `pressed: u8 (0|1)` |
 | `5` | `Text` | `len: u16 (1..=256)`, `text: UTF-8` |
+| `6` | `LatencyProbe` | `probe_id: u16 (>= 1; nunca se inyecta al SO)` |
 
 ---
 
@@ -170,7 +184,7 @@ Trama sobre stream unidireccional confiable dedicado:
 Stream bidireccional dedicado con prioridad `-10`:
 
 ```text
-[version: u16 LE = 1][payload_len: u32 LE (1..=MAX_FILE_CHUNK_BYTES+128)][tag: u8][campos...]
+[version: u16 LE = 5][payload_len: u32 LE (1..=MAX_FILE_CHUNK_BYTES+128)][tag: u8][campos...]
 ```
 
 | Tag | Variante | Campos tras el `tag` |
@@ -195,7 +209,7 @@ Cabecera fija de `24` bytes seguida exactamente por `payload_len` bytes del cód
 
 | Offset | Tamaño | Campo | Restricción |
 |---|---|---|---|
-| `0..2` | 2 | `version: u16 LE` | `== 1` |
+| `0..2` | 2 | `version: u16 LE` | `== 5` |
 | `2` | 1 | `codec: u8` | `1 = ImaAdpcm`, `2 = Opus` |
 | `3` | 1 | `channels: u8` | `1..=2` |
 | `4..8` | 4 | `sample_rate: u32 LE` | `8,000..=48,000` Hz |
@@ -217,9 +231,12 @@ Solo mapea `ID de 9 dígitos → ticket JSON de iroh`. **Nunca** recibe OTPs, co
 | Método y ruta | Cuerpo / Cabecera | Respuesta |
 |---|---|---|
 | `GET /health` | — | `200 {"ok":true}` |
-| `POST /v1/register` | `{"id","ticket","owner_token"}` (`owner_token`: `16..=128` bytes; `ticket`: objeto JSON `<= 4 KiB`) | `200 {"ok":true,"expires_in_seconds":120}` / `409` si otro token posee el ID / `503` si se alcanza `10,000` entradas |
+| `POST /v2/challenge` | `{"id","public_key"}` | `200 {"challenge"}`; nonce de un solo uso, válido 30 s |
+| `POST /v1/register` | `{"id","ticket","owner_token","public_key","challenge","signature"}`; ticket con EndpointId correspondiente a la clave firmante | `200 {"ok":true,"expires_in_seconds":120}` / `403` si firma/challenge no válido / `409` si otra clave posee el ID / `503` si se alcanza el límite |
 | `GET /v1/lookup/{id}` | — | `200 {"id","ticket","expires_in_seconds"}` / `404` si no existe o expiró |
 | `DELETE /v1/register/{id}` | Cabecera `X-Owner-Token` | `200 {"ok":true}` / `403` si no coincide el hash BLAKE3 del token |
+| `POST /v1/presence` | `{"ids":[...]}` (máx. 50) | `200 {"online":[...]}` / `429` si supera el presupuesto por IP |
 
 - **Límites:** solicitud total `<= 8 KiB`, TTL por defecto `120 s`, máximo `10,000` entradas activas, timeout por conexión `5 s` en servidor y `6 s` en cliente (sin redirecciones).
 - **Validación cliente (`rendezvous.rs`):** solo `http://` o `https://` (`host[:puerto]`), sin credenciales, ruta, query ni espacios. TLS con `rustls` + `ring`.
+- **Propiedad:** primer registro firmado vincula ID–clave en SQLite; caducidad, borrado de presencia y reinicio del servidor no liberan esa asociación. El token solo autoriza borrar presencia. El registro sin firma ya no se acepta. Persistencia, límites por IP y migración en [Sprint 2](sprint2.md).

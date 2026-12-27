@@ -1,0 +1,193 @@
+{
+  "source": "iroh-remote-host",
+  "adapter": "Intel(R) UHD Graphics 630 (Vulkan)",
+  "elapsed_seconds": 6.3383746,
+  "gpu_initialization_seconds": 0.2142635,
+  "capture_active_seconds": 6.1061956,
+  "frames_received": 120,
+  "pending_frames_overwritten": 0,
+  "frames_submitted": 103,
+  "frame_width": 1920,
+  "frame_height": 1080,
+  "fps_submitted_mean": 16.86811342892455,
+  "fps_submitted_window_last": 0.0,
+  "fps_received_mean": 19.652170985154815,
+  "fps_decoded_mean": 19.652170985154815,
+  "frame_interval": {
+    "samples": 102,
+    "mean_ms": 45.64280294117647,
+    "p50_ms": 36.3041,
+    "p95_ms": 81.1373,
+    "max_ms": 129.7061
+  },
+  "mean_callback_to_submit_ms": 6.610531067961166,
+  "max_callback_to_submit_ms": 48.6682,
+  "first_frame_after_start_ms": 412.8102,
+  "gpu_pattern_verified": true,
+  "measurement_note": "Remote latency: control_rtt measures viewer->host->viewer echo over the QUIC control stream; quic_rtt comes from iroh PathStats; input_to_present measures viewer sending WireInput::LatencyProbe on the real input stream until the tagged video frame finishes Present() (zero inter-PC clock skew). With --test-pattern --measure-latency, the top-left cyan/magenta marker verifies pixels end-to-end. Present() submission is NOT optical photodiode input-to-photon latency. Frames and IP addresses are never saved.",
+  "error": null,
+  "codec": "H.264 / OpenH264 software / I420 GPU",
+  "configured_fps": 30,
+  "requested_bitrate_kbps": 8000,
+  "gpu_upload_bytes": 367027200,
+  "gpu_upload_cpu_time": {
+    "samples": 118,
+    "mean_ms": 1.109593220338983,
+    "p50_ms": 0.9378000000000001,
+    "p95_ms": 2.084,
+    "max_ms": 13.028599999999999
+  },
+  "callback_to_submit": {
+    "samples": 103,
+    "mean_ms": 6.610531067961166,
+    "p50_ms": 5.8165,
+    "p95_ms": 11.9169,
+    "max_ms": 48.6682
+  },
+  "path": {
+    "path_kind": "direct",
+    "has_direct_path": true,
+    "has_relay_path": false,
+    "open_paths": 1,
+    "path_transitions": 0,
+    "quic_rtt_ms": 4.848555,
+    "cwnd_bytes": 12000,
+    "bandwidth_estimate_bps": null,
+    "sent_packets": 351,
+    "lost_packets": 0,
+    "packet_loss_ratio": 0.0,
+    "congestion_events": 0,
+    "current_mtu": 1452
+  },
+  "net": {
+    "frames_sent": 0,
+    "frames_dropped_backpressure": 0,
+    "keyframes_sent": 0,
+    "bytes_sent": 0,
+    "frames_received": 120,
+    "keyframes_received": 2,
+    "bytes_received": 34211,
+    "keyframe_requests_sent": 0,
+    "keyframe_requests_received": 0,
+    "input_events_sent": 0,
+    "input_events_received": 0,
+    "input_probes_sent": 23,
+    "input_probes_received": 0,
+    "clipboard_messages_sent": 0,
+    "clipboard_messages_received": 0,
+    "files_received": 0,
+    "file_bytes_received": 0,
+    "audio_packets_sent": 0,
+    "audio_packets_received": 0,
+    "auth_failures": 0,
+    "peer_closed": false
+  },
+  "latency": {
+    "control_rtt": {
+      "samples": 6,
+      "mean_ms": 12.200249999999999,
+      "p50_ms": 11.8036,
+      "p95_ms": 17.1731,
+      "max_ms": 17.1731
+    },
+    "host_control_processing": {
+      "samples": 6,
+      "mean_ms": 0.004833333333333334,
+      "p50_ms": 0.004,
+      "p95_ms": 0.009,
+      "max_ms": 0.009
+    },
+    "quic_rtt": {
+      "samples": 13,
+      "mean_ms": 4.640860153846154,
+      "p50_ms": 4.7146289999999995,
+      "p95_ms": 6.380115,
+      "max_ms": 6.380115
+    },
+    "input_to_recv": {
+      "samples": 23,
+      "mean_ms": 111.51532173913043,
+      "p50_ms": 104.421,
+      "p95_ms": 172.7031,
+      "max_ms": 185.9546
+    },
+    "input_to_present": {
+      "samples": 19,
+      "mean_ms": 115.46238421052631,
+      "p50_ms": 110.26320000000001,
+      "p95_ms": 180.8879,
+      "max_ms": 180.8879
+    },
+    "pings_sent": 6,
+    "pongs_received": 6,
+    "input_probes_sent": 23,
+    "input_probes_completed": 19,
+    "input_probes_timed_out": 0,
+    "visual_probes_verified": 19,
+    "visual_probes_failed": 0
+  },
+  "monitor_switches": 0,
+  "reconnects_succeeded": 0,
+  "pipeline_runs": [
+    {
+      "encoder_backend": "remote iroh peer",
+      "decoder_backend": "OpenH264 software",
+      "zero_copy_gpu": false,
+      "cpu_frame_copies": 240,
+      "compressed_packet_bytes_copied": 30131,
+      "source_frames_received": 120,
+      "source_frames_overwritten": 0,
+      "decoded_frames_overwritten": 1,
+      "frames_processed": 120,
+      "encoded_packets": 120,
+      "keyframes": 2,
+      "encoder_skipped_frames": 0,
+      "decoded_frames": 120,
+      "encoded_bytes": 30131,
+      "raw_rgba_bytes_encoded": 995328000,
+      "compression_ratio": 33033.35435266005,
+      "readback": {
+        "samples": 0,
+        "mean_ms": null,
+        "p50_ms": null,
+        "p95_ms": null,
+        "max_ms": null
+      },
+      "row_copy": {
+        "samples": 0,
+        "mean_ms": null,
+        "p50_ms": null,
+        "p95_ms": null,
+        "max_ms": null
+      },
+      "capture_queue_wait": {
+        "samples": 0,
+        "mean_ms": null,
+        "p50_ms": null,
+        "p95_ms": null,
+        "max_ms": null
+      },
+      "input_color_conversion": {
+        "samples": 0,
+        "mean_ms": null,
+        "p50_ms": null,
+        "p95_ms": null,
+        "max_ms": null
+      },
+      "encode": {
+        "samples": 0,
+        "mean_ms": null,
+        "p50_ms": null,
+        "p95_ms": null,
+        "max_ms": null
+      },
+      "decode_and_pack": {
+        "samples": 120,
+        "mean_ms": 4.670288333333334,
+        "p50_ms": 4.1108,
+        "p95_ms": 7.3642,
+        "max_ms": 27.5138
+      }
+    }
+  ]
+}

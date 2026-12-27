@@ -1,0 +1,11 @@
+{
+  "idle_seconds": 610.003,
+  "ten_minute_wait_verified": true,
+  "registration_acknowledgements": 16,
+  "wrong_otp_keeps_host_alive": true,
+  "immediate_restart_same_id": true,
+  "restart_seconds": 0.116,
+  "correct_otp_authenticates": true,
+  "synthetic_video_verified": true,
+  "scope": "Windows native processes on loopback; no physical two-PC session or monitor/audio capture"
+}

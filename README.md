@@ -32,6 +32,12 @@ Al abrir CodeDesk por primera vez se muestra un recorrido animado en 4 pasos (co
 
 Muestra el ID real de 9 dígitos generado por CSPRNG, la **OTP temporal** renovable, el selector de modo (`Control`, `Solo ver`, `Archivos`), el acceso rápido a **Vista local / P2P** y la tabla de equipos guardados.
 
+Activa **Recibir conexiones** para iniciar el host con acceso solo a la pantalla del monitor 1. Inicio y **Configurar P2P** comparten la misma OTP; mientras el host está activo no se puede editar ni renovar. El estado muestra registro pendiente, recepción confirmada, conexión autenticada o error según los eventos del proceso nativo y la vigencia del registro.
+
+El host espera hasta detenerlo; `--duration-seconds` limita únicamente el video después de autenticar. Para una espera finita usa `--accept-timeout-seconds`. El registro se renueva cada 40 segundos con el TTL predeterminado, y su token de propiedad se conserva en un archivo separado protegido por DPAPI. Una clave incorrecta mantiene el host abierto, con penalización progresiva y bloqueo al alcanzar diez fallos. Detalles y pruebas: [Sprint 1](docs/sprint1.md).
+
+Cada conexión entrante requiere **Aceptar** en una ventana nativa después de autenticar la OTP. **Rechazar**, cerrar o no responder deniega el acceso. La ventana permanece como indicador durante la sesión, con **Terminar sesión**; también aparece un aviso en la parte superior y un modal en la app con la IP directa (o `relay`), los metadatos reportados por el equipo remoto, la clave Ed25519 verificada y los permisos efectivos, además de notificaciones de Windows configurables en Ajustes. El rendezvous exige registros firmados y conserva la asociación ID–clave después de caducar la presencia o reiniciar. Se aplican límites de conexiones, challenges por IP y consultas. Ambos extremos deben usar el protocolo 5 (`codedesk/5`). Diseño, migración y pruebas: [Sprint 2](docs/sprint2.md), [Sprint 3](docs/sprint3.md) y [Sprint 4](docs/sprint4.md).
+
 | Tema oscuro | Tema claro |
 | --- | --- |
 | ![Inicio en tema oscuro](docs/screenshots/inicio-oscuro.png) | ![Inicio en tema claro](docs/screenshots/inicio-claro.png) |
@@ -112,7 +118,7 @@ flowchart TD
     INF["Infraestructura: captura, códec, red, audio, input, archivos, crypto, SQLite"] --> DOM
 ```
 
-### Canales de sesión (`codedesk/1`)
+### Canales de sesión (`codedesk/5`)
 
 | Canal | Transporte QUIC | Características |
 | --- | --- | --- |
@@ -131,7 +137,7 @@ flowchart TD
 - **Control, portapapeles y atajos (`codedesk-infra-input`):** `SendInput` nativo validado siempre en el host (`Session::authorize`), `CF_UNICODETEXT` (`Ctrl+Shift+C`), `Ctrl+Alt+W` (tecla Windows), `Ctrl+Alt+Tab` (`Alt+Tab`), `Ctrl+Alt+L` (pausa local de input) y `Esc` para cortar al instante.
 - **Audio remoto (`codedesk-infra-audio`):** captura **WASAPI loopback** y reproducción compartida en Windows (`windows 0.62`), codec **Opus** puro Rust (`opus1`), `IMA ADPCM`, remuestreo/chunking 20 ms y `JitterBuffer`.
 - **Transferencia de archivos (`codedesk-infra-files`):** bloques de `256 KiB`, límite `2 GiB`, verificación **BLAKE3** por bloque y archivo completo, reanudación, rechazo de nombres reservados de Windows, symlinks y path traversal, más selectores nativos Win32 (`IFileOpenDialog`).
-- **Servidor rendezvous autohospedable (`apps/rendezvous`):** HTTP/1.1 ligero con `POST /v1/register`, `GET /v1/lookup/:id`, `DELETE /v1/register/:id` y `POST /v1/presence` (máx. 50 IDs, sin exponer tickets). Despliegue listo con Docker + Caddy HTTPS en [deploy/](deploy/).
+- **Servidor rendezvous autohospedable (`apps/rendezvous`):** challenge de un solo uso, registro firmado Ed25519, propiedad persistente en SQLite y límites de conexiones y consultas. `POST /v1/presence` devuelve presencia sin tickets (máx. 50 IDs y presupuesto por IP). Docker + Caddy HTTPS y volumen persistente en [deploy/](deploy/).
 - **Persistencia local (`codedesk-infra-storage`):** SQLite con WAL, `user_version = 1`, consultas parametrizadas, tablas `contacts`, `session_history`, `audit_log` (máx. 10 000 filas) y `settings` (bloquea almacenamiento de claves sensibles).
 - **UI de escritorio (`apps/desktop`):** React + TypeScript + Tailwind + shadcn/ui + Zustand, sin mocks, con `DeleteDialog` punteado, `AuditPanel` exportable a CSV, selector de monitor y validación de enlaces `codedesk://server?url=…`.
 
@@ -173,7 +179,7 @@ codedesk/
 ├── crates/
 │   ├── domain/                 # DeviceId, Session, Permissions y traits
 │   ├── application/            # Casos de uso, AuthRateLimiter y BitrateController AIMD
-│   ├── protocol/               # Framing binario versionado (codedesk/1)
+│   ├── protocol/               # Framing binario versionado (codedesk/5)
 │   ├── infra-capture/          # Windows Graphics Capture (CPU y D3D11 GPU zero-copy)
 │   ├── infra-codec/            # H.264 SW (OpenH264) y HW (D3D11 + Media Foundation / DXVA)
 │   ├── infra-net/              # iroh 1.7.0, SPAKE2, datagramas audio, archivos y rendezvous
@@ -246,7 +252,7 @@ Estado verificado en el último corte local: **79 pruebas Rust** (77 por defecto
 
 ## Documentación adicional
 
-- [docs/protocol.md](docs/protocol.md) — Especificación del protocolo binario `codedesk/1`.
+- [docs/protocol.md](docs/protocol.md) — Especificación del protocolo binario `codedesk/5`.
 - [docs/hardware-h264.md](docs/hardware-h264.md) — Aceleración D3D11 / Media Foundation / DXVA.
 - [docs/p2p-iroh.md](docs/p2p-iroh.md) — Red P2P `iroh`, SPAKE2 y pruebas loopback.
 - [docs/threat-model.md](docs/threat-model.md) — Modelo de amenazas y mitigaciones.

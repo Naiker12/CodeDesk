@@ -12,7 +12,7 @@ CodeDesk implementa una sesión P2P cifrada de extremo a extremo entre dos proce
   - Puertos `InputInjector` (`PointerMoveNorm`, `PointerButton`, `PointerWheel`, `Key` por scan code, `Text` Unicode) y `Clipboard`.
   - Guards obligatorios en el host: `handle_input`, `apply_clipboard_text` (máx. `64 KiB`) y `AuthRateLimiter` con bloqueo progresivo (5 s → 15 s → 30 s → 60 s, corte definitivo al intento 10).
 - **`crates/protocol`** (sin dependencias externas):
-  - `ALPN` `codedesk/1`, versión `1`, validación previa a cualquier asignación de memoria.
+  - `ALPN` `codedesk/5`, versión `5`, validación previa a cualquier asignación de memoria.
   - Tramas de control (`Hello`, `Negotiated`, `AuthConfirm`, `AuthOk`, `Reject`, `RequestKeyframe`, `ClipboardText`, `Bye`), cabecera de video (34 bytes) y eventos `WireInput` compactos.
   - `VideoReorderGuard` descarta P-frames tras pérdida o hueco y solicita IDR automáticamente.
 - **`crates/infra-input`** (Windows `SendInput` + `CF_UNICODETEXT`):
