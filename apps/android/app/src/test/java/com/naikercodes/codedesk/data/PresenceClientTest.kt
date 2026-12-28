@@ -17,7 +17,9 @@ class PresenceClientTest {
     @Test
     fun validatesBaseUrlAccordingToCleartextPolicy() {
         assertEquals("https://rv.example.com", PresenceClient.validateBaseUrl(" https://rv.example.com/ ", false))
-        assertNull(PresenceClient.validateBaseUrl("http://192.168.1.10:21116", false))
+        assertEquals("http://192.168.1.10:21116", PresenceClient.validateBaseUrl("http://192.168.1.10:21116/", false))
+        assertNull(PresenceClient.validateBaseUrl("http://8.8.8.8:21116", false))
+        assertNull(PresenceClient.validateBaseUrl("http://rv.example.com:21116", false))
         assertEquals("http://192.168.1.10:21116", PresenceClient.validateBaseUrl("http://192.168.1.10:21116/", true))
         assertNull(PresenceClient.validateBaseUrl("https://user:pass@rv.example.com", true))
         assertNull(PresenceClient.validateBaseUrl("https://rv.example.com/path", true))

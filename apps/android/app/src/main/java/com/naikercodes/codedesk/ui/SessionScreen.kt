@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package com.naikercodes.codedesk.ui
 
+import android.content.res.Configuration
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
@@ -33,13 +34,15 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -64,6 +67,7 @@ import kotlin.math.roundToInt
 internal fun SessionScreen(ui: ConnectionUi, vm: ConnectionViewModel) {
     val p = LocalPalette.current
     val context = LocalContext.current
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusRequester = remember { FocusRequester() }
 
@@ -71,7 +75,9 @@ internal fun SessionScreen(ui: ConnectionUi, vm: ConnectionViewModel) {
     var keyboardOpen by remember { mutableStateOf(false) }
     var pillVisible by remember { mutableStateOf(true) }
     var pillTrigger by remember { mutableIntStateOf(0) }
-    var imeText by remember { mutableStateOf("") }
+    var imeValue by remember {
+        mutableStateOf(TextFieldValue(KeyboardBridge.IME_SENTINEL, TextRange(KeyboardBridge.IME_SENTINEL.length)))
+    }
     var activeModifiers by remember { mutableStateOf(setOf<String>()) }
 
     var zoom by remember { mutableFloatStateOf(1f) }
@@ -90,9 +96,20 @@ internal fun SessionScreen(ui: ConnectionUi, vm: ConnectionViewModel) {
         pillVisible = false
     }
 
-    // Release any sticky modifiers when leaving the session or hiding keyboard.
+    var isDraggingLeft by remember { mutableStateOf(false) }
+    var multiTouchActive by remember { mutableStateOf(false) }
+    var twoFingerStart by remember { mutableLongStateOf(0L) }
+    var twoFingerLastY by remember { mutableFloatStateOf(0f) }
+    var wheelAccum by remember { mutableFloatStateOf(0f) }
+    var twoFingerMoved by remember { mutableStateOf(false) }
+
+    // Release any sticky modifiers or held left mouse button when leaving the session.
     DisposableEffect(Unit) {
         onDispose {
+            if (isDraggingLeft) {
+                vm.sendInput(MobileInput.PointerButton(MobilePointerButton.LEFT, false))
+                isDraggingLeft = false
+            }
             activeModifiers.forEach { modId ->
                 KeyboardBridge.toolbarKeys.firstOrNull { it.id == modId }?.let {
                     vm.sendInput(KeyboardBridge.keyEvent(it, false))
@@ -107,13 +124,6 @@ internal fun SessionScreen(ui: ConnectionUi, vm: ConnectionViewModel) {
         val maxY = ((viewSize.height * (scale - 1f)) / 2f).coerceAtLeast(0f)
         return nx.coerceIn(-maxX, maxX) to ny.coerceIn(-maxY, maxY)
     }
-
-    // Gesture detectors (touchpad + direct mode + pinch zoom + two-finger scroll/right-click).
-    var isDraggingLeft by remember { mutableStateOf(false) }
-    var twoFingerStart by remember { mutableLongStateOf(0L) }
-    var twoFingerLastY by remember { mutableFloatStateOf(0f) }
-    var wheelAccum by remember { mutableFloatStateOf(0f) }
-    var twoFingerMoved by remember { mutableStateOf(false) }
 
     val scaleDetector = remember(context) {
         ScaleGestureDetector(
@@ -269,7 +279,12 @@ internal fun SessionScreen(ui: ConnectionUi, vm: ConnectionViewModel) {
             Modifier
                 .fillMaxSize()
                 .clipToBounds()
-                .onSizeChanged { viewSize = it }
+                .onSizeChanged { newSize ->
+                    viewSize = newSize
+                    val (cx, cy) = clampPan(panX, panY, zoom)
+                    panX = cx
+                    panY = cy
+                }
                 .graphicsLayer {
                     scaleX = zoom
                     scaleY = zoom
@@ -278,12 +293,23 @@ internal fun SessionScreen(ui: ConnectionUi, vm: ConnectionViewModel) {
                 }
                 .pointerInteropFilter { event ->
                     scaleDetector.onTouchEvent(event)
-                    when (event.actionMasked) {
-                        MotionEvent.ACTION_POINTER_DOWN -> if (event.pointerCount == 2) {
-                            twoFingerStart = System.currentTimeMillis()
-                            twoFingerLastY = (event.getY(0) + event.getY(1)) / 2f
-                            twoFingerMoved = false
-                            wheelAccum = 0f
+                    val action = event.actionMasked
+                    if (action == MotionEvent.ACTION_DOWN) {
+                        multiTouchActive = false
+                    }
+                    when (action) {
+                        MotionEvent.ACTION_POINTER_DOWN -> {
+                            multiTouchActive = true
+                            if (isDraggingLeft) {
+                                vm.sendInput(MobileInput.PointerButton(MobilePointerButton.LEFT, false))
+                                isDraggingLeft = false
+                            }
+                            if (event.pointerCount == 2) {
+                                twoFingerStart = System.currentTimeMillis()
+                                twoFingerLastY = (event.getY(0) + event.getY(1)) / 2f
+                                twoFingerMoved = false
+                                wheelAccum = 0f
+                            }
                         }
                         MotionEvent.ACTION_MOVE -> if (event.pointerCount == 2 && !scaleDetector.isInProgress) {
                             val avgY = (event.getY(0) + event.getY(1)) / 2f
@@ -313,7 +339,13 @@ internal fun SessionScreen(ui: ConnectionUi, vm: ConnectionViewModel) {
                             }
                         }
                     }
-                    gestureDetector.onTouchEvent(event)
+                    val allowSingleFinger = !multiTouchActive && event.pointerCount == 1 && !scaleDetector.isInProgress
+                    if (allowSingleFinger) {
+                        gestureDetector.onTouchEvent(event)
+                    }
+                    if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                        multiTouchActive = false
+                    }
                     true
                 },
         ) {
@@ -429,55 +461,108 @@ internal fun SessionScreen(ui: ConnectionUi, vm: ConnectionViewModel) {
                 .clickable { pillTrigger++ },
         )
 
-        // Auto-hiding top session pill: link dot, monitor icon, name, and latency.
+        // Auto-hiding top session bar: compact pill in landscape, full bar with link diagram in portrait.
         AnimatedVisibility(
-            visible = pillVisible,
+            visible = pillVisible || menuOpen,
             enter = fadeIn(),
             exit = fadeOut(),
-            modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                .padding(horizontal = 14.dp, vertical = 10.dp),
         ) {
-            Row(
-                Modifier
-                    .background(DarkPalette.bg.copy(alpha = 0.85f), RoundedCornerShape(999.dp))
-                    .border(1.dp, DarkPalette.outline, RoundedCornerShape(999.dp))
-                    .clickable { pillTrigger++ }
-                    .padding(horizontal = 14.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Box(Modifier.size(8.dp).background(DarkPalette.online, CircleShape))
-                Icon(
-                    Icons.Outlined.Monitor,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                    tint = DarkPalette.muted,
-                )
-                Text(
-                    ui.peerLabel,
-                    color = DarkPalette.text,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 220.dp),
-                )
-                Text(
-                    metricText,
-                    color = DarkPalette.muted,
-                    fontFamily = if (ui.rttMs != null && ui.videoWidth > 0) GeistMonoFontFamily else null,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                )
+            if (isLandscape) {
+                Row(
+                    Modifier
+                        .background(DarkPalette.bg.copy(alpha = 0.86f), RoundedCornerShape(999.dp))
+                        .border(1.dp, DarkPalette.outline, RoundedCornerShape(999.dp))
+                        .clickable { pillTrigger++ }
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(Modifier.size(8.dp).background(DarkPalette.online, CircleShape))
+                    Icon(
+                        Icons.Outlined.Monitor,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = DarkPalette.muted,
+                    )
+                    Text(
+                        ui.peerLabel,
+                        color = DarkPalette.text,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 220.dp),
+                    )
+                    Text("·", color = DarkPalette.muted, fontSize = 13.sp)
+                    Text(
+                        metricText,
+                        color = DarkPalette.muted,
+                        fontFamily = if (ui.rttMs != null && ui.videoWidth > 0) GeistMonoFontFamily else null,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                    )
+                }
+            } else {
+                Row(
+                    Modifier
+                        .widthIn(max = 560.dp)
+                        .fillMaxWidth()
+                        .background(DarkPalette.bg.copy(alpha = 0.88f), RoundedCornerShape(14.dp))
+                        .border(1.dp, DarkPalette.outline, RoundedCornerShape(14.dp))
+                        .clickable { pillTrigger++ }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f).padding(end = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            Icons.Outlined.Monitor,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = DarkPalette.muted,
+                        )
+                        Text(
+                            ui.peerLabel,
+                            color = DarkPalette.text,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text("·", color = DarkPalette.muted, fontSize = 13.sp)
+                        Text(
+                            metricText,
+                            color = DarkPalette.muted,
+                            fontFamily = if (ui.rttMs != null && ui.videoWidth > 0) GeistMonoFontFamily else null,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                        )
+                    }
+                    SessionLinkDiagram(color = DarkPalette.online, iconColor = DarkPalette.muted)
+                }
             }
         }
 
         // Hidden IME bridge text field when the soft keyboard is opened.
+        // Uses a zero-width sentinel so pressing Backspace on an empty buffer still emits a delete event.
         if (keyboardOpen) {
             BasicTextField(
-                value = imeText,
+                value = imeValue,
                 onValueChange = { next ->
-                    KeyboardBridge.diffToInputs(imeText, next).forEach(vm::sendInput)
-                    imeText = if (next.length > 64) next.takeLast(16) else next
+                    val (inputs, normalizedText) = KeyboardBridge.imeChangeToInputs(imeValue.text, next.text)
+                    inputs.forEach(vm::sendInput)
+                    imeValue = TextFieldValue(
+                        text = normalizedText,
+                        selection = TextRange(normalizedText.length),
+                    )
                 },
                 cursorBrush = SolidColor(Color.Transparent),
                 modifier = Modifier
@@ -487,6 +572,7 @@ internal fun SessionScreen(ui: ConnectionUi, vm: ConnectionViewModel) {
                     .focusRequester(focusRequester),
             )
             LaunchedEffect(Unit) {
+                imeValue = TextFieldValue(KeyboardBridge.IME_SENTINEL, TextRange(KeyboardBridge.IME_SENTINEL.length))
                 focusRequester.requestFocus()
                 keyboardController?.show()
             }
@@ -529,22 +615,17 @@ internal fun SessionScreen(ui: ConnectionUi, vm: ConnectionViewModel) {
             }
         }
 
-        // Expanded floating menu (closed by default so desktop stays clear).
-        if (menuOpen) {
-            Column(
-                Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 18.dp, bottom = if (keyboardOpen) 118.dp else 84.dp)
-                    .widthIn(min = 210.dp)
-                    .background(DarkPalette.surface.copy(alpha = 0.94f), RoundedCornerShape(16.dp))
-                    .border(1.dp, DarkPalette.outline, RoundedCornerShape(16.dp))
-                    .padding(vertical = 6.dp),
-            ) {
+        // Edge-docked lime half-moon radial menu (3 options per arc + cycle + pinned Disconnect).
+        val sessionPages = buildList {
+            val primary = buildList {
                 if (ui.inputGranted) {
-                    SessionMenuItem(
-                        icon = Icons.Outlined.Keyboard,
-                        label = if (keyboardOpen) "Ocultar teclado" else "Teclado",
-                        onClick = {
+                    add(
+                        RadialMenuItem(
+                            id = "keyboard",
+                            label = if (keyboardOpen) "Ocultar teclado" else "Teclado",
+                            icon = Icons.Outlined.Keyboard,
+                            active = keyboardOpen,
+                        ) {
                             val next = !keyboardOpen
                             keyboardOpen = next
                             if (!next) {
@@ -556,79 +637,95 @@ internal fun SessionScreen(ui: ConnectionUi, vm: ConnectionViewModel) {
                                 }
                                 activeModifiers = emptySet()
                             }
-                            menuOpen = false
                         },
                     )
-                    SessionMenuItem(
-                        icon = if (ui.touchpadMode) Icons.Outlined.AdsClick else Icons.Outlined.TouchApp,
-                        label = if (ui.touchpadMode) "Cambiar a Directo" else "Cambiar a Panel táctil",
-                        onClick = {
+                    add(
+                        RadialMenuItem(
+                            id = "right-click",
+                            label = "Clic derecho",
+                            icon = Icons.Outlined.Mouse,
+                        ) {
+                            vm.sendInput(
+                                MobileInput.PointerMoveNorm(
+                                    TouchMath.clampNorm(cursorNormX),
+                                    TouchMath.clampNorm(cursorNormY),
+                                ),
+                            )
+                            vm.sendInput(MobileInput.PointerButton(MobilePointerButton.RIGHT, true))
+                            vm.sendInput(MobileInput.PointerButton(MobilePointerButton.RIGHT, false))
+                        },
+                    )
+                }
+                add(
+                    RadialMenuItem(
+                        id = "zoom",
+                        label = if (zoom > 1.05f) "Zoom 100 %" else "Zoom 200 %",
+                        icon = if (zoom > 1.05f) Icons.Outlined.ZoomOut else Icons.Outlined.ZoomIn,
+                        active = zoom > 1.05f,
+                    ) {
+                        val next = TouchMath.toggleZoom(zoom)
+                        zoom = next
+                        if (next <= 1.05f) {
+                            panX = 0f
+                            panY = 0f
+                        } else {
+                            val (cx, cy) = clampPan(panX, panY, next)
+                            panX = cx
+                            panY = cy
+                        }
+                    },
+                )
+            }
+            if (primary.isNotEmpty()) add(primary)
+
+            val secondary = buildList {
+                if (ui.inputGranted) {
+                    add(
+                        RadialMenuItem(
+                            id = "touch-mode",
+                            label = if (ui.touchpadMode) "Directo" else "Panel táctil",
+                            icon = if (ui.touchpadMode) Icons.Outlined.AdsClick else Icons.Outlined.TouchApp,
+                        ) {
                             vm.toggleTouchpadMode()
-                            menuOpen = false
                         },
                     )
                 }
                 if (ui.monitors.size > 1) {
-                    SessionMenuItem(
-                        icon = Icons.Outlined.Monitor,
-                        label = "Siguiente monitor (${ui.activeMonitor + 1}/${ui.monitors.size})",
-                        onClick = {
+                    add(
+                        RadialMenuItem(
+                            id = "monitor",
+                            label = "Monitor ${ui.activeMonitor + 1}/${ui.monitors.size}",
+                            icon = Icons.Outlined.Monitor,
+                        ) {
                             val curIdx = ui.monitors.indexOfFirst { it.index.toInt() == ui.activeMonitor }
                             val nextMonitor = ui.monitors[(curIdx + 1) % ui.monitors.size]
                             vm.switchMonitor(nextMonitor.index.toInt())
-                            menuOpen = false
                         },
                     )
                 }
-                SessionMenuItem(
-                    icon = Icons.Outlined.Info,
-                    label = "Mostrar latencia",
-                    onClick = {
-                        pillTrigger++
-                        menuOpen = false
-                    },
-                )
-                if (zoom > 1.05f) {
-                    SessionMenuItem(
-                        icon = Icons.Outlined.ZoomOutMap,
-                        label = "Zoom 100 %",
-                        onClick = {
-                            zoom = 1f
-                            panX = 0f
-                            panY = 0f
-                            menuOpen = false
-                        },
-                    )
-                }
-                HorizontalDivider(color = DarkPalette.outline, modifier = Modifier.padding(vertical = 4.dp))
-                SessionMenuItem(
-                    icon = Icons.Outlined.CallEnd,
-                    label = "Desconectar",
-                    tint = p.danger,
-                    onClick = {
-                        menuOpen = false
-                        vm.disconnect()
-                    },
-                )
             }
+            if (secondary.isNotEmpty()) add(secondary)
         }
 
-        // Single collapsed round lime FAB at bottom-right.
-        FloatingActionButton(
-            onClick = { menuOpen = !menuOpen },
-            shape = CircleShape,
-            containerColor = p.accent,
-            contentColor = p.accentInk,
+        HalfMoonRadialMenu(
+            expanded = menuOpen,
+            onExpandedChange = { menuOpen = it },
+            pages = sessionPages,
+            pinnedDangerItem = RadialMenuItem(
+                id = "disconnect",
+                label = "Desconectar",
+                icon = Icons.Outlined.LinkOff,
+                danger = true,
+            ) {
+                vm.disconnect()
+            },
+            useDarkOverlayColors = true,
+            defaultAnchorFraction = if (isLandscape) 0.50f else 0.72f,
+            openDescription = "Abrir menú de sesión",
             modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 18.dp, bottom = if (keyboardOpen) 56.dp else 18.dp)
-                .size(54.dp),
-        ) {
-            Icon(
-                if (menuOpen) Icons.Outlined.Close else Icons.Outlined.Tune,
-                if (menuOpen) "Cerrar menú" else "Abrir menú de sesión",
-            )
-        }
+                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                .padding(bottom = if (keyboardOpen && ui.inputGranted) 52.dp else 0.dp),
+        )
     }
 }
 
@@ -658,21 +755,17 @@ private fun ExtraKeyChip(
 }
 
 @Composable
-private fun SessionMenuItem(
-    icon: ImageVector,
-    label: String,
-    tint: Color = DarkPalette.text,
-    onClick: () -> Unit,
-) {
+private fun SessionLinkDiagram(color: Color, iconColor: Color) {
     Row(
-        Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Icon(icon, null, Modifier.size(20.dp), tint = tint)
-        Text(label, color = tint, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+        Icon(Icons.Outlined.Smartphone, null, Modifier.size(16.dp), tint = iconColor)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(5.dp).background(color, CircleShape))
+            Box(Modifier.width(20.dp).height(1.5.dp).background(color))
+            Box(Modifier.size(5.dp).background(color, CircleShape))
+        }
+        Icon(Icons.Outlined.Monitor, null, Modifier.size(16.dp), tint = iconColor)
     }
 }

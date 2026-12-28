@@ -3,6 +3,7 @@
 package com.naikercodes.codedesk.ui
 
 import androidx.compose.ui.text.AnnotatedString
+import com.naikercodes.codedesk.sanitizeDeviceId
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -22,5 +23,7 @@ class DeviceIdTransformationTest {
             }
         }
         assertEquals("731 204 556", formatId("731204556"))
+        assertEquals("482917305", sanitizeDeviceId("482 917 305"))
+        assertEquals("731204556", sanitizeDeviceId("ID: 731-204-55699"))
     }
 }

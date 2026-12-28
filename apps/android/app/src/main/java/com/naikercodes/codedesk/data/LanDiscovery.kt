@@ -154,14 +154,24 @@ object LanDiscovery {
             DatagramSocket().use { socket ->
                 socket.broadcast = true
                 socket.soTimeout = 300
-                for (target in broadcastTargets()) {
-                    runCatching {
-                        socket.send(DatagramPacket(probeBytes, probeBytes.size, target, LAN_DISCOVERY_PORT))
+                val targets = broadcastTargets()
+                fun sendProbe() {
+                    for (target in targets) {
+                        runCatching {
+                            socket.send(DatagramPacket(probeBytes, probeBytes.size, target, LAN_DISCOVERY_PORT))
+                        }
                     }
                 }
+                sendProbe()
                 val buf = ByteArray(MAX_PACKET_BYTES)
-                val deadline = System.currentTimeMillis() + timeoutMs.coerceIn(500, 4000)
+                val start = System.currentTimeMillis()
+                val deadline = start + timeoutMs.coerceIn(500, 4000)
+                var sentRetry = false
                 while (System.currentTimeMillis() < deadline) {
+                    if (!sentRetry && found.isEmpty() && System.currentTimeMillis() - start >= 450L) {
+                        sendProbe()
+                        sentRetry = true
+                    }
                     val packet = DatagramPacket(buf, buf.size)
                     try {
                         socket.receive(packet)

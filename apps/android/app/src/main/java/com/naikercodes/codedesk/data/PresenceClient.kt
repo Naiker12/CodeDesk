@@ -8,8 +8,9 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * Queries real device presence from the configured CodeDesk rendezvous server (`POST /v1/presence`).
- * Returns `null` when presence cannot be verified so callers never show stale or invented state.
+ * URL validation, device-ID validation, and bounded HTTP/JSON helpers for `POST /v1/presence`.
+ * Runtime Android presence queries execute in Rust (`checkServerPresence` in `mobile-core`)
+ * so private LAN HTTP works in Release APKs while keeping `usesCleartextTraffic="false"`.
  */
 object PresenceClient {
     const val MAX_PRESENCE_IDS = 50
@@ -40,22 +41,8 @@ object PresenceClient {
     }
 
     internal fun validateBaseUrl(url: String, allowCleartext: Boolean): String? {
-        val trimmed = url.trim().trimEnd('/')
-        val rest = when {
-            trimmed.startsWith("https://") -> trimmed.removePrefix("https://")
-            allowCleartext && trimmed.startsWith("http://") -> trimmed.removePrefix("http://")
-            else -> return null
-        }
-        if (rest.isEmpty() ||
-            rest.contains('@') ||
-            rest.contains('/') ||
-            rest.contains('?') ||
-            rest.contains('#') ||
-            rest.any(Char::isWhitespace)
-        ) {
-            return null
-        }
-        return trimmed
+        val normalized = LanDiscovery.normalizeHttpBase(url) ?: return null
+        return if (LanDiscovery.isAllowedServerUrl(normalized, allowCleartext)) normalized else null
     }
 
     internal fun isValidDeviceId(id: String): Boolean =

@@ -54,6 +54,68 @@ pub struct ServerProbe {
     pub detail: String,
 }
 
+#[derive(Debug, uniffi::Record)]
+pub struct PresenceCheckResult {
+    pub ok: bool,
+    pub online_ids: Vec<String>,
+    pub detail: String,
+}
+
+/// Checks POST /v1/presence via the same rustls-platform-verifier client used for P2P lookup,
+/// chunked to MAX_PRESENCE_IDS (50). Runs in Rust so private LAN HTTP presence works in release
+/// APKs without weakening Android's `usesCleartextTraffic="false"` policy for Java HTTP clients.
+#[uniffi::export]
+pub fn check_server_presence(
+    rendezvous_url: String,
+    device_ids: Vec<String>,
+) -> PresenceCheckResult {
+    let base = match codedesk_infra_net::rendezvous::validate_http_base(&rendezvous_url) {
+        Ok(url) => url,
+        Err(detail) => {
+            return PresenceCheckResult {
+                ok: false,
+                online_ids: Vec::new(),
+                detail,
+            };
+        }
+    };
+    let mut seen = std::collections::HashSet::new();
+    let unique_ids: Vec<String> = device_ids
+        .into_iter()
+        .filter_map(|raw| {
+            codedesk_domain::DeviceId::parse(&raw)
+                .ok()
+                .map(|id| id.as_str().to_owned())
+        })
+        .filter(|id| seen.insert(id.clone()))
+        .collect();
+    if unique_ids.is_empty() {
+        return PresenceCheckResult {
+            ok: true,
+            online_ids: Vec::new(),
+            detail: String::new(),
+        };
+    }
+    let mut online_ids = Vec::new();
+    for chunk in unique_ids.chunks(codedesk_infra_net::rendezvous::MAX_PRESENCE_IDS) {
+        match codedesk_infra_net::rendezvous::check_presence(&base, chunk) {
+            Ok(batch) => online_ids.extend(batch),
+            Err(detail) => {
+                return PresenceCheckResult {
+                    ok: false,
+                    online_ids: Vec::new(),
+                    detail,
+                };
+            }
+        }
+    }
+    PresenceCheckResult {
+        ok: true,
+        online_ids,
+        detail: String::new(),
+    }
+}
+
 /// Checks GET /health via the same rustls-platform-verifier client used for P2P lookup.
 #[uniffi::export]
 pub fn probe_server(rendezvous_url: String) -> ServerProbe {
@@ -116,5 +178,81 @@ mod tests {
             normalize_connection_target("731204556".into(), "https://user:pass@example.com".into()),
             Err(MobileCoreError::InvalidServer { .. })
         ));
+    }
+
+    #[test]
+    fn presence_check_rejects_invalid_url_and_skips_invalid_ids() {
+        let bad = check_server_presence("ftp://example.com".into(), vec!["731204556".into()]);
+        assert!(!bad.ok);
+        assert!(bad.online_ids.is_empty());
+
+        let empty = check_server_presence(
+            "http://127.0.0.1:21116".into(),
+            vec!["000000000".into(), "abc".into()],
+        );
+        assert!(empty.ok);
+        assert!(empty.online_ids.is_empty());
+    }
+
+    #[test]
+    fn presence_check_queries_and_chunks_over_max_batch_size() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut seen_batches = Vec::new();
+            for expected_online in [vec!["100000001"], vec!["100000055"]] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let mut data = Vec::new();
+                loop {
+                    let n = stream.read(&mut buf).unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    data.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&data);
+                    if let Some(split) = text.find("\r\n\r\n") {
+                        let headers = &text[..split];
+                        let content_len = headers
+                            .lines()
+                            .find_map(|line| {
+                                let lower = line.to_ascii_lowercase();
+                                lower
+                                    .strip_prefix("content-length:")
+                                    .and_then(|v| v.trim().parse::<usize>().ok())
+                            })
+                            .unwrap_or(0);
+                        if data.len() >= split + 4 + content_len {
+                            let body: serde_json::Value =
+                                serde_json::from_slice(&data[split + 4..split + 4 + content_len])
+                                    .unwrap();
+                            seen_batches.push(body["ids"].as_array().unwrap().len());
+                            break;
+                        }
+                    }
+                }
+                let resp_body = serde_json::json!({ "online": expected_online }).to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_body.len(),
+                    resp_body
+                );
+                stream.write_all(resp.as_bytes()).unwrap();
+            }
+            seen_batches
+        });
+
+        let mut ids: Vec<String> = (1..=55).map(|i| format!("{}", 100_000_000 + i)).collect();
+        ids.push("100000001".into()); // duplicate should be deduplicated
+        ids.push("000000000".into()); // invalid ID should be ignored
+
+        let res = check_server_presence(format!("http://{addr}"), ids);
+        let batches = server.join().unwrap();
+        assert!(res.ok, "unexpected error: {}", res.detail);
+        assert_eq!(batches, vec![50, 5]);
+        assert_eq!(res.online_ids, vec!["100000001", "100000055"]);
     }
 }

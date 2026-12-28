@@ -47,6 +47,10 @@ data class ConnectionUi(
     val probeOk: Boolean? = null,
     val infoBanner: String? = null,
     val presence: Map<Pair<String, String>, Boolean> = emptyMap(),
+    val page: AppPage = AppPage.HOME,
+    val contacts: List<SavedContact> = emptyList(),
+    val history: List<HistoryEntry> = emptyList(),
+    val audit: List<AuditEntry> = emptyList(),
 )
 
 class ConnectionViewModel(application: Application) : AndroidViewModel(application) {
@@ -60,26 +64,70 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
             darkTheme = preferences.darkTheme,
             touchpadMode = preferences.touchpadMode,
             recents = preferences.recents(),
+            contacts = preferences.contacts(),
+            history = preferences.history(),
+            audit = preferences.audit(),
             networkKind = LanDiscovery.currentNetworkKind(application),
         ),
     )
     val ui = state.asStateFlow()
     private var job: Job? = null
+    private var discoveryJob: Job? = null
     private var presenceJob: Job? = null
     private var lastPresenceRefreshMs = 0L
     @Volatile
     private var active: MobileConnection? = null
 
     init {
-        if (state.value.recents.isNotEmpty()) {
+        if (state.value.recents.isNotEmpty() || state.value.contacts.isNotEmpty()) {
             refreshPresence(force = true)
+        }
+        if (state.value.server.isBlank()) {
+            val kind = state.value.networkKind
+            if (kind == NetworkKind.WIFI || kind == NetworkKind.ETHERNET) {
+                autoDiscoverOnStartup()
+            }
+        }
+    }
+
+    private fun autoDiscoverOnStartup() {
+        if (state.value.discovering) return
+        state.update { it.copy(discovering = true, discoveryNote = null) }
+        discoveryJob = viewModelScope.launch {
+            val found = withContext(Dispatchers.IO) { LanDiscovery.discoverLanPcs(1400) }
+            state.update { cur ->
+                if (cur.server.isNotBlank()) {
+                    cur.copy(discovering = false, discoveredPcs = found)
+                } else if (found.size == 1) {
+                    val pc = found.first()
+                    preferences.server = pc.url
+                    cur.copy(
+                        discovering = false,
+                        discoveredPcs = found,
+                        server = pc.url,
+                        id = if (cur.id.isBlank() && pc.id.length == 9) pc.id else cur.id,
+                        infoBanner = "PC detectado en tu red: ${pc.name}. Escribe la contraseña OTP que muestra tu PC.",
+                        discoveryNote = null,
+                    )
+                } else {
+                    cur.copy(
+                        discovering = false,
+                        discoveredPcs = found,
+                        discoveryNote = if (found.size > 1) {
+                            "Se encontraron ${found.size} PCs en tu red. Elige uno para conectarte."
+                        } else {
+                            null
+                        },
+                    )
+                }
+            }
         }
     }
 
     fun currentConnection(): MobileConnection? = active
 
     fun id(value: String) {
-        state.update { it.copy(id = value.filter { c -> c in '0'..'9' }.take(9), inlineError = null, failure = null, error = null) }
+        state.update { it.copy(id = sanitizeDeviceId(value), inlineError = null, failure = null, error = null) }
     }
 
     fun password(value: String) {
@@ -88,21 +136,182 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
 
     fun mode(control: Boolean) { state.update { it.copy(control = control) } }
 
-    fun settings(open: Boolean) {
+    fun navigate(page: AppPage) {
         val kind = LanDiscovery.currentNetworkKind(getApplication())
         state.update {
             it.copy(
-                settings = open,
+                page = page,
+                settings = page == AppPage.SETTINGS,
                 inlineError = null,
-                probeResult = if (open) it.probeResult else null,
-                probeOk = if (open) it.probeOk else null,
+                failure = if (page == AppPage.HOME) it.failure else null,
+                error = if (page == AppPage.HOME) it.error else null,
+                probeResult = if (page == AppPage.SETTINGS) it.probeResult else null,
+                probeOk = if (page == AppPage.SETTINGS) it.probeOk else null,
                 networkKind = kind,
+            )
+        }
+        if (page == AppPage.HOME || page == AppPage.CONTACTS) {
+            refreshPresence()
+        }
+    }
+
+    fun settings(open: Boolean) {
+        navigate(if (open) AppPage.SETTINGS else AppPage.HOME)
+    }
+
+    fun saveContact(
+        rawId: String,
+        rawServer: String,
+        alias: String,
+        control: Boolean,
+        favorite: Boolean,
+    ): String? {
+        val cleanId = sanitizeDeviceId(rawId)
+        if (cleanId.length != 9 || cleanId == "000000000") {
+            return "Escribe los 9 dígitos del ID del PC."
+        }
+        val serverInput = rawServer.ifBlank { state.value.server }
+        val parsed = LanDiscovery.parsePairingInput(serverInput)
+            ?: return "Escribe un servidor válido (http(s)://host:puerto)."
+        val normalized = try {
+            checkNative()
+            normalizeConnectionTarget("123456789", parsed.url).rendezvousUrl
+        } catch (_: Exception) {
+            return "Escribe un servidor válido: http(s)://host:puerto, sin rutas ni credenciales."
+        } catch (_: LinkageError) {
+            return "No se pudo cargar el núcleo Android."
+        }
+        if (!LanDiscovery.isAllowedServerUrl(normalized, BuildConfig.DEBUG)) {
+            return "Para Internet usa HTTPS. HTTP solo se permite en una red local privada."
+        }
+        val contact = SavedContact(
+            id = cleanId,
+            server = normalized,
+            control = control,
+            alias = alias.filterNot { it.isISOControl() }.trim().take(40),
+            favorite = favorite,
+        )
+        preferences.saveContact(contact)
+        val label = contact.alias.ifBlank { cleanId.chunked(3).joinToString(" ") }
+        recordAudit(AuditCategory.CONTACTS, "Contacto guardado: $label")
+        state.update { it.copy(contacts = preferences.contacts(), audit = preferences.audit()) }
+        refreshPresence(force = true)
+        return null
+    }
+
+    fun saveRecentAsContact(pc: RecentPc) {
+        val existing = state.value.contacts.firstOrNull { it.id == pc.id && it.server == pc.server }
+        val contact = SavedContact(
+            id = pc.id,
+            server = pc.server,
+            control = pc.control,
+            alias = pc.alias.ifBlank { existing?.alias.orEmpty() },
+            favorite = existing?.favorite ?: false,
+        )
+        preferences.saveContact(contact)
+        val label = contact.alias.ifBlank { pc.id.chunked(3).joinToString(" ") }
+        recordAudit(AuditCategory.CONTACTS, "Guardado en Contactos: $label")
+        state.update {
+            it.copy(
+                contacts = preferences.contacts(),
+                audit = preferences.audit(),
+                infoBanner = "$label guardado en Contactos.",
             )
         }
     }
 
+    fun toggleContactFavorite(contact: SavedContact) {
+        preferences.toggleContactFavorite(contact.id, contact.server)
+        state.update { it.copy(contacts = preferences.contacts()) }
+    }
+
+    fun removeContact(contact: SavedContact) {
+        preferences.removeContact(contact.id, contact.server)
+        val label = contact.alias.ifBlank { contact.id.chunked(3).joinToString(" ") }
+        recordAudit(AuditCategory.CONTACTS, "Contacto eliminado: $label")
+        state.update {
+            it.copy(
+                contacts = preferences.contacts(),
+                audit = preferences.audit(),
+            )
+        }
+    }
+
+    fun selectContact(contact: SavedContact) {
+        preferences.server = contact.server
+        state.update {
+            it.copy(
+                page = AppPage.HOME,
+                settings = false,
+                id = contact.id,
+                server = contact.server,
+                control = contact.control,
+                password = "",
+                inlineError = null,
+                failure = null,
+                error = null,
+            )
+        }
+    }
+
+    fun clearHistory() {
+        preferences.clearHistory()
+        recordAudit(AuditCategory.SESSION, "Historial de sesiones vaciado")
+        state.update { it.copy(history = emptyList(), audit = preferences.audit()) }
+    }
+
+    fun clearAudit() {
+        preferences.clearAudit()
+        state.update { it.copy(audit = emptyList()) }
+    }
+
+    private fun recordAudit(category: AuditCategory, message: String) {
+        preferences.addAudit(category, message)
+    }
+
+    private fun recordHistory(
+        id: String,
+        server: String,
+        alias: String,
+        control: Boolean,
+        startedAtMs: Long,
+        connectedAtMs: Long?,
+        outcome: HistoryOutcome,
+    ) {
+        val now = System.currentTimeMillis()
+        val elapsedSec = if (connectedAtMs != null) ((now - connectedAtMs) / 1000L).toInt().coerceAtLeast(0) else 0
+        preferences.addHistory(
+            HistoryEntry(
+                id = id,
+                server = server,
+                alias = alias,
+                control = control,
+                startedAtMs = startedAtMs,
+                durationSec = elapsedSec,
+                outcome = outcome,
+            ),
+        )
+        val label = alias.ifBlank { id.chunked(3).joinToString(" ") }
+        val category = when (outcome) {
+            HistoryOutcome.AUTH_FAILED, HistoryOutcome.REJECTED -> AuditCategory.SECURITY
+            else -> AuditCategory.SESSION
+        }
+        recordAudit(category, "${outcome.label}: $label")
+        state.update { it.copy(history = preferences.history(), audit = preferences.audit()) }
+    }
+
     fun clearBanner() {
         state.update { it.copy(infoBanner = null) }
+    }
+
+    fun handleQrPairing(rawUri: String) {
+        val parsed = LanDiscovery.parsePairingInput(rawUri) ?: return
+        handleDeepLink(rawUri)
+        if (LanDiscovery.isAllowedServerUrl(parsed.url, BuildConfig.DEBUG)) {
+            recordAudit(AuditCategory.SETTINGS, "Servidor vinculado por QR: ${parsed.url}")
+            state.update { it.copy(audit = preferences.audit()) }
+            refreshPresence(force = true)
+        }
     }
 
     fun handleDeepLink(rawUri: String?) {
@@ -112,6 +321,7 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
             state.update {
                 it.copy(
                     inlineError = "Este enlace usa HTTP fuera de una red privada. Usa HTTPS para Internet.",
+                    page = AppPage.SETTINGS,
                     settings = true,
                 )
             }
@@ -128,6 +338,7 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
                 server = parsed.url,
                 id = parsed.id ?: it.id,
                 password = "",
+                page = AppPage.HOME,
                 settings = false,
                 failure = null,
                 error = null,
@@ -169,7 +380,7 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
                 discoveredPcs = emptyList(),
             )
         }
-        viewModelScope.launch {
+        discoveryJob = viewModelScope.launch {
             val found = withContext(Dispatchers.IO) { LanDiscovery.discoverLanPcs(1800) }
             state.update {
                 it.copy(
@@ -189,10 +400,12 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
         preferences.server = pc.url
         val relayHint = if (pc.relay && !state.value.relay) " El PC sugiere activar Relay en Ajustes." else ""
         state.update {
+            val switchingPeer = pc.id.length == 9 && it.id.isNotBlank() && pc.id != it.id
             it.copy(
                 server = pc.url,
                 id = if (pc.id.length == 9) pc.id else it.id,
-                password = "",
+                password = if (switchingPeer) "" else it.password,
+                page = AppPage.HOME,
                 settings = false,
                 inlineError = null,
                 failure = null,
@@ -270,7 +483,7 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun openSettingsFromError() {
-        state.update { it.copy(failure = null, error = null, settings = true) }
+        state.update { it.copy(failure = null, error = null, page = AppPage.SETTINGS, settings = true) }
     }
 
     fun saveSettings(
@@ -305,6 +518,10 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
             preferences.quality = quality
             preferences.darkTheme = darkTheme
             preferences.touchpadMode = touchpadMode
+            recordAudit(
+                AuditCategory.SETTINGS,
+                "Ajustes guardados · ${quality.label} · relay ${if (relay) "activo" else "apagado"}",
+            )
             state.update {
                 it.copy(
                     server = normalized,
@@ -313,7 +530,9 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
                     quality = quality,
                     darkTheme = darkTheme,
                     touchpadMode = touchpadMode,
+                    page = AppPage.HOME,
                     settings = false,
+                    audit = preferences.audit(),
                     inlineError = null,
                     probeResult = null,
                     probeOk = null,
@@ -366,8 +585,8 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
     fun refreshPresence(force: Boolean = false) {
         val current = state.value
         if (current.phase != null) return
-        val recents = current.recents
-        if (recents.isEmpty()) {
+        val targets = (current.recents.map { it.server to it.id } + current.contacts.map { it.server to it.id }).distinct()
+        if (targets.isEmpty()) {
             if (current.presence.isNotEmpty()) state.update { it.copy(presence = emptyMap()) }
             return
         }
@@ -375,16 +594,17 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
         if (!force && (presenceJob?.isActive == true || now - lastPresenceRefreshMs < 3_000L)) return
         lastPresenceRefreshMs = now
         presenceJob?.cancel()
-        val grouped = recents.groupBy({ it.server }, { it.id })
+        val grouped = targets.groupBy({ it.first }, { it.second })
         presenceJob = viewModelScope.launch {
             val updates = withContext(Dispatchers.IO) {
                 grouped.map { (server, ids) ->
-                    server to PresenceClient.checkPresence(server, ids)
+                    server to queryPresenceViaCore(server, ids)
                 }
             }
             if (!isActive) return@launch
             state.update { uiState ->
-                val validKeys = uiState.recents.mapTo(HashSet()) { it.server to it.id }
+                val validKeys = (uiState.recents.map { it.server to it.id } + uiState.contacts.map { it.server to it.id })
+                    .toHashSet()
                 val next = uiState.presence.filterKeys { it in validKeys }.toMutableMap()
                 for ((server, result) in updates) {
                     if (result == null) {
@@ -399,6 +619,26 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
                 uiState.copy(presence = next)
             }
         }
+    }
+
+    /**
+     * Queries presence through the Rust mobile-core client (same TLS/HTTP stack as P2P lookup)
+     * so private LAN HTTP works in Release APKs without weakening Android's global cleartext policy.
+     */
+    private fun queryPresenceViaCore(server: String, ids: List<String>): Map<String, Boolean>? {
+        val base = PresenceClient.validateBaseUrl(server, BuildConfig.DEBUG) ?: return null
+        val validIds = ids.asSequence()
+            .filter { PresenceClient.isValidDeviceId(it) }
+            .distinct()
+            .toList()
+        if (validIds.isEmpty()) return emptyMap()
+        return runCatching {
+            checkNative()
+            val response = checkServerPresence(base, validIds)
+            if (!response.ok) return@runCatching null
+            val onlineSet = response.onlineIds.toHashSet()
+            validIds.associateWith { it in onlineSet }
+        }.getOrNull()
     }
 
     fun sendInput(input: MobileInput) {
@@ -432,39 +672,123 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
         if (job?.isActive == true) return
         val form = state.value
         val networkKind = LanDiscovery.currentNetworkKind(getApplication())
-        if (form.server.isBlank()) {
+        if (form.id.length != 9 || form.id == "000000000") {
+            state.update { it.copy(networkKind = networkKind, inlineError = "Escribe los 9 dígitos del ID del PC.") }
+            return
+        }
+        if (form.password.filterNot { it.isWhitespace() || it == '-' }.length !in 6..64) {
             state.update {
                 it.copy(
                     networkKind = networkKind,
-                    settings = true,
-                    inlineError = "Configura el servidor rendezvous de tu PC o usa «Buscar PC en mi red».",
+                    inlineError = "Escribe la contraseña temporal que muestra CodeDesk en tu PC.",
                 )
             }
             return
         }
-        if (!LanDiscovery.isAllowedServerUrl(form.server, BuildConfig.DEBUG)) {
+        if (form.server.isBlank()) {
+            if (networkKind == NetworkKind.WIFI || networkKind == NetworkKind.ETHERNET) {
+                resolveServerOnLanAndConnect(form.id, form.password, networkKind)
+            } else {
+                state.update {
+                    it.copy(
+                        networkKind = networkKind,
+                        page = AppPage.SETTINGS,
+                        settings = true,
+                        inlineError = if (networkKind == NetworkKind.CELLULAR) {
+                            "Estás en datos móviles. Configura un servidor rendezvous HTTPS y activa Relay en ambos equipos."
+                        } else {
+                            "Sin conexión de red. Conecta tu celular al Wi-Fi del PC o configura un servidor HTTPS."
+                        },
+                    )
+                }
+            }
+            return
+        }
+        startConnectionWithServer(form.server, form.id, form.password, networkKind)
+    }
+
+    private fun resolveServerOnLanAndConnect(
+        targetId: String,
+        password: String,
+        networkKind: NetworkKind,
+    ) {
+        discoveryJob?.cancel()
+        discoveryJob = null
+        state.update {
+            it.copy(
+                networkKind = networkKind,
+                discovering = true,
+                inlineError = null,
+                discoveryNote = null,
+                infoBanner = "Buscando tu PC en la red local…",
+            )
+        }
+        job = viewModelScope.launch {
+            val found = withContext(Dispatchers.IO) { LanDiscovery.discoverLanPcs(1800) }
+            val match = found.firstOrNull { it.id == targetId } ?: found.singleOrNull()
+            if (match != null) {
+                preferences.server = match.url
+                state.update {
+                    it.copy(
+                        discovering = false,
+                        discoveredPcs = found,
+                        server = match.url,
+                        infoBanner = null,
+                    )
+                }
+                startConnectionWithServer(match.url, targetId, password, networkKind)
+            } else if (found.size > 1) {
+                state.update {
+                    it.copy(
+                        discovering = false,
+                        discoveredPcs = found,
+                        infoBanner = null,
+                        discoveryNote = "Se encontraron varios PCs en tu red. Selecciona cuál quieres usar.",
+                    )
+                }
+            } else {
+                state.update {
+                    it.copy(
+                        discovering = false,
+                        discoveredPcs = emptyList(),
+                        infoBanner = null,
+                        page = AppPage.SETTINGS,
+                        settings = true,
+                        inlineError = "No se detectó ningún PC en tu Wi-Fi. En el PC activa «Servidor local (LAN)», o escribe su dirección aquí y pulsa «Probar».",
+                    )
+                }
+            }
+        }
+    }
+
+    private fun startConnectionWithServer(
+        serverUrl: String,
+        targetId: String,
+        rawPassword: String,
+        networkKind: NetworkKind,
+    ) {
+        val form = state.value
+        if (!LanDiscovery.isAllowedServerUrl(serverUrl, BuildConfig.DEBUG)) {
             state.update {
                 it.copy(
                     networkKind = networkKind,
+                    page = AppPage.SETTINGS,
                     settings = true,
                     inlineError = "Para Internet usa HTTPS. HTTP solo se permite en una red local privada.",
                 )
             }
             return
         }
-        if (form.id.length != 9 || form.id == "000000000") {
-            state.update { it.copy(inlineError = "Escribe los 9 dígitos del ID del PC.") }
-            return
-        }
-        if (form.password.filterNot { it.isWhitespace() || it == '-' }.length !in 6..64) {
-            state.update { it.copy(inlineError = "Escribe la contraseña temporal que muestra CodeDesk en tu PC.") }
-            return
-        }
-        val alias = form.recents.firstOrNull { it.id == form.id && it.server == form.server }?.alias.orEmpty()
-        val label = alias.ifBlank { form.id.chunked(3).joinToString(" ") }
+        val alias = form.contacts.firstOrNull { it.id == targetId && it.server == serverUrl }?.alias
+            ?.takeIf { it.isNotBlank() }
+            ?: form.recents.firstOrNull { it.id == targetId && it.server == serverUrl }?.alias.orEmpty()
+        val label = alias.ifBlank { targetId.chunked(3).joinToString(" ") }
         val q = form.quality
+        val startedAtMs = System.currentTimeMillis()
         state.update {
             it.copy(
+                page = AppPage.HOME,
+                settings = false,
                 phase = ConnectionPhase.RESOLVING,
                 password = "",
                 inlineError = null,
@@ -483,6 +807,8 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
         job = viewModelScope.launch {
             var handle: MobileConnection? = null
             var remembered = false
+            var connectedAtMs: Long? = null
+            var outcomeRecorded = false
             var prevFrames = 0UL
             var prevTimeMs = System.currentTimeMillis()
             try {
@@ -492,9 +818,9 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
                     try {
                         handle = startConnection(
                             ConnectRequest(
-                                deviceId = form.id,
-                                rendezvousUrl = form.server,
-                                password = form.password,
+                                deviceId = targetId,
+                                rendezvousUrl = serverUrl,
+                                password = rawPassword,
                                 control = form.control,
                                 useRelay = form.relay,
                                 maxWidth = q.maxWidth,
@@ -515,9 +841,22 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
                     val snapshot = withContext(Dispatchers.IO) { requireNotNull(handle).snapshot() }
                     when (snapshot.phase) {
                         ConnectionPhase.FAILED -> {
+                            val keepPassword = snapshot.failure == ConnectionFailure.NETWORK ||
+                                snapshot.failure == ConnectionFailure.TIMEOUT
+                            outcomeRecorded = true
+                            val historyOutcome = when {
+                                connectedAtMs != null -> HistoryOutcome.CLOSED
+                                snapshot.failure == ConnectionFailure.AUTHENTICATION -> HistoryOutcome.AUTH_FAILED
+                                snapshot.failure == ConnectionFailure.REJECTED -> HistoryOutcome.REJECTED
+                                snapshot.failure == ConnectionFailure.NOT_FOUND -> HistoryOutcome.NOT_FOUND
+                                snapshot.failure == ConnectionFailure.TIMEOUT -> HistoryOutcome.TIMEOUT
+                                else -> HistoryOutcome.ERROR
+                            }
+                            recordHistory(targetId, serverUrl, alias, form.control, startedAtMs, connectedAtMs, historyOutcome)
                             state.update {
                                 it.copy(
                                     phase = null,
+                                    password = if (keepPassword && !remembered) rawPassword else "",
                                     failure = snapshot.failure ?: ConnectionFailure.NETWORK,
                                     error = failureMessage(snapshot.failure),
                                 )
@@ -525,6 +864,16 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
                             break
                         }
                         ConnectionPhase.CLOSED -> {
+                            outcomeRecorded = true
+                            recordHistory(
+                                targetId,
+                                serverUrl,
+                                alias,
+                                form.control,
+                                startedAtMs,
+                                connectedAtMs,
+                                HistoryOutcome.CLOSED,
+                            )
                             state.update {
                                 it.copy(
                                     phase = null,
@@ -535,6 +884,16 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
                             break
                         }
                         ConnectionPhase.CANCELLED -> {
+                            outcomeRecorded = true
+                            recordHistory(
+                                targetId,
+                                serverUrl,
+                                alias,
+                                form.control,
+                                startedAtMs,
+                                connectedAtMs,
+                                if (connectedAtMs != null) HistoryOutcome.CONNECTED else HistoryOutcome.CANCELLED,
+                            )
                             state.update { it.copy(phase = null) }
                             break
                         }
@@ -566,15 +925,30 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
                         }
                     }
                     if (snapshot.phase == ConnectionPhase.CONNECTED && !remembered) {
-                        preferences.remember(RecentPc(form.id, form.server, form.control))
+                        connectedAtMs = System.currentTimeMillis()
+                        preferences.remember(RecentPc(targetId, serverUrl, form.control))
                         state.update { it.copy(recents = preferences.recents()) }
                         remembered = true
                     }
                     delay(150)
                 }
             } catch (cancelled: CancellationException) {
+                if (!outcomeRecorded) {
+                    recordHistory(
+                        targetId,
+                        serverUrl,
+                        alias,
+                        form.control,
+                        startedAtMs,
+                        connectedAtMs,
+                        if (connectedAtMs != null) HistoryOutcome.CONNECTED else HistoryOutcome.CANCELLED,
+                    )
+                }
                 throw cancelled
             } catch (_: LinkageError) {
+                if (!outcomeRecorded) {
+                    recordHistory(targetId, serverUrl, alias, form.control, startedAtMs, connectedAtMs, HistoryOutcome.ERROR)
+                }
                 state.update {
                     it.copy(
                         phase = null,
@@ -582,12 +956,21 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
                         error = "El núcleo no coincide con la APK. Reinstala la versión completa.",
                     )
                 }
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                if (!outcomeRecorded) {
+                    recordHistory(targetId, serverUrl, alias, form.control, startedAtMs, connectedAtMs, HistoryOutcome.ERROR)
+                }
+                val isIdentityError = error is java.security.GeneralSecurityException ||
+                    error.message?.contains("identidad", ignoreCase = true) == true
                 state.update {
                     it.copy(
                         phase = null,
-                        failure = ConnectionFailure.NETWORK,
-                        error = "No se pudo iniciar la conexión segura. Revisa el servidor y la identidad del dispositivo.",
+                        failure = if (isIdentityError) ConnectionFailure.INTERNAL else ConnectionFailure.NETWORK,
+                        error = if (isIdentityError) {
+                            "No se pudo leer la clave segura del teléfono (Android Keystore). Borra los datos de la app e inténtalo de nuevo."
+                        } else {
+                            "No se pudo iniciar la conexión segura. Revisa el servidor y la identidad del dispositivo."
+                        },
                     )
                 }
             } finally {
@@ -599,12 +982,15 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun disconnect() {
+        discoveryJob?.cancel()
+        discoveryJob = null
         active?.cancel()
         job?.cancel()
         job = null
         state.update {
             it.copy(
                 phase = null,
+                discovering = false,
                 password = "",
                 peerId = "",
                 inputGranted = false,
@@ -621,6 +1007,9 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
         super.onCleared()
     }
 }
+
+internal fun sanitizeDeviceId(value: String): String =
+    value.filter { it in '0'..'9' }.take(9)
 
 internal fun failureTitle(failure: ConnectionFailure?): String = when (failure) {
     ConnectionFailure.NOT_FOUND -> "ID no encontrado"

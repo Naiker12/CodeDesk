@@ -14,6 +14,8 @@ data class KeySpec(
 )
 
 object KeyboardBridge {
+    const val IME_SENTINEL = "\u200B"
+
     val KEY_ESC = KeySpec("esc", "Esc", 0x01.toUShort())
     val KEY_TAB = KeySpec("tab", "Tab", 0x0F.toUShort())
     val KEY_CTRL = KeySpec("ctrl", "Ctrl", 0x1D.toUShort(), modifier = true)
@@ -74,5 +76,33 @@ object KeyboardBridge {
         }
         flushText()
         return out
+    }
+
+    /**
+     * Wraps [diffToInputs] around [IME_SENTINEL] so pressing Backspace on an empty hidden
+     * TextField still triggers `onValueChange` and sends a remote Backspace scan code.
+     */
+    fun imeChangeToInputs(previous: String, current: String): Pair<List<MobileInput>, String> {
+        val sentinel = IME_SENTINEL[0]
+        if (current.isEmpty()) {
+            if (previous.isEmpty()) return emptyList<MobileInput>() to IME_SENTINEL
+            val count = previous.count { it != sentinel }.coerceIn(1, 32)
+            val deletes = buildList {
+                repeat(count) {
+                    add(keyEvent(KEY_BACKSPACE, true))
+                    add(keyEvent(KEY_BACKSPACE, false))
+                }
+            }
+            return deletes to IME_SENTINEL
+        }
+        val prevClean = previous.filterNot { it == sentinel }
+        val nextClean = current.filterNot { it == sentinel }
+        val inputs = diffToInputs(prevClean, nextClean)
+        val trimmed = when {
+            nextClean.endsWith('\n') -> ""
+            nextClean.length > 64 -> nextClean.takeLast(16)
+            else -> nextClean
+        }
+        return inputs to (IME_SENTINEL + trimmed)
     }
 }

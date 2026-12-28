@@ -52,6 +52,9 @@ class TouchAndKeyboardTest {
         assertEquals(0f, clamped.second, 0.01f)
         assertEquals(2, TouchMath.dragToWheelNotches(80f, 36f))
         assertEquals(-1, TouchMath.dragToWheelNotches(-40f, 36f))
+        assertEquals(2f, TouchMath.toggleZoom(1f), 0.001f)
+        assertEquals(1f, TouchMath.toggleZoom(2f), 0.001f)
+        assertEquals(1f, TouchMath.toggleZoom(1.5f), 0.001f)
     }
 
     @Test
@@ -68,5 +71,38 @@ class TouchAndKeyboardTest {
         val deleted = KeyboardBridge.diffToInputs("abc", "a")
         assertEquals(4, deleted.size)
         assertEquals(KeyboardBridge.keyEvent(KeyboardBridge.KEY_BACKSPACE, true), deleted[0])
+    }
+
+    @Test
+    fun imeSentinelEmitsBackspaceWhenBufferIsEmptyAndStripsSentinel() {
+        val (bsEvents, resetAfterBs) = KeyboardBridge.imeChangeToInputs(KeyboardBridge.IME_SENTINEL, "")
+        assertEquals(
+            listOf(
+                KeyboardBridge.keyEvent(KeyboardBridge.KEY_BACKSPACE, true),
+                KeyboardBridge.keyEvent(KeyboardBridge.KEY_BACKSPACE, false),
+            ),
+            bsEvents,
+        )
+        assertEquals(KeyboardBridge.IME_SENTINEL, resetAfterBs)
+
+        val (typedEvents, afterTyped) = KeyboardBridge.imeChangeToInputs(
+            KeyboardBridge.IME_SENTINEL,
+            "a${KeyboardBridge.IME_SENTINEL}",
+        )
+        assertEquals(listOf(MobileInput.Text("a")), typedEvents)
+        assertEquals("${KeyboardBridge.IME_SENTINEL}a", afterTyped)
+
+        val (enterEvents, afterEnter) = KeyboardBridge.imeChangeToInputs(
+            "${KeyboardBridge.IME_SENTINEL}hola",
+            "${KeyboardBridge.IME_SENTINEL}hola\n",
+        )
+        assertEquals(
+            listOf(
+                KeyboardBridge.keyEvent(KeyboardBridge.KEY_ENTER, true),
+                KeyboardBridge.keyEvent(KeyboardBridge.KEY_ENTER, false),
+            ),
+            enterEvents,
+        )
+        assertEquals(KeyboardBridge.IME_SENTINEL, afterEnter)
     }
 }

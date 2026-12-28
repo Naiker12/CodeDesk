@@ -86,4 +86,8 @@ object TouchMath {
     /** Converts accumulated two-finger vertical/horizontal drag into discrete wheel notches. */
     fun dragToWheelNotches(accumulatedPx: Float, pixelsPerNotch: Float = 36f): Int =
         if (pixelsPerNotch <= 0f) 0 else (accumulatedPx / pixelsPerNotch).toInt()
+
+    /** Toggles quick session zoom between 100 % (1x) and 200 % (2x). */
+    fun toggleZoom(currentZoom: Float): Float =
+        if (currentZoom > 1.05f) 1f else 2f
 }
