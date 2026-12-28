@@ -1,26 +1,409 @@
 /* Copyright (c) 2026 Naiker Codes */
 /* SPDX-License-Identifier: AGPL-3.0-only */
 
-.update-notes {
-  white-space: pre-line;
-  max-height: 160px;
-  overflow: auto;
-  font-size: 13px;
-  color: var(--muted);
-  margin-bottom: 14px;
+.update-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: color-mix(in srgb, var(--accent) 12%, var(--panel));
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 550;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
 }
 
-.update-progress {
+.update-pill:hover {
+  background: color-mix(in srgb, var(--accent) 20%, var(--panel));
+  border-color: var(--accent);
+  transform: translateY(-1px);
+}
+
+.update-pill svg {
+  color: var(--accent);
+}
+
+.update-pill-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+  animation: update-dot-pulse 2.2s ease-in-out infinite;
+}
+
+.update-pill-version {
+  font-family: 'Cascadia Code', Consolas, monospace;
+  font-size: 10.5px;
+  color: var(--muted);
+  padding-left: 4px;
+  border-left: 1px solid color-mix(in srgb, var(--border) 90%, transparent);
+}
+
+.dialog-content.update-dialog {
+  width: min(490px, calc(100vw - 32px));
+}
+
+.dialog-content.update-dialog .dialog-body {
+  padding: 24px 24px 22px;
+}
+
+.dialog-content.update-dialog .dialog-description {
+  margin: 4px 0 16px;
+}
+
+.update-card,
+.update-notes-card,
+.update-progress-card {
+  display: grid;
+  gap: 10px;
+  padding: 13px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--input);
+  margin-bottom: 12px;
+}
+
+.update-version-row {
   display: flex;
-  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.update-versions {
+  display: inline-flex;
+  align-items: center;
   gap: 8px;
-  margin-bottom: 14px;
-  font-size: 13px;
+}
+
+.update-version-tag {
+  font-family: 'Cascadia Code', Consolas, monospace;
+  font-size: 12.5px;
+  font-weight: 550;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--panel);
   color: var(--muted);
 }
 
-.update-progress progress {
-  width: 100%;
+.update-version-tag.is-new {
+  border-color: color-mix(in srgb, var(--green) 55%, var(--border));
+  background: color-mix(in srgb, var(--green) 11%, var(--panel));
+  color: var(--green);
+}
+
+.update-arrow {
+  color: var(--faint);
+}
+
+.update-date {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.update-trust-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 9px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.update-trust-row svg {
+  color: var(--green);
+  flex-shrink: 0;
+}
+
+.update-section-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.7px;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.update-notes-list {
+  margin: 0;
+  padding-left: 18px;
+  list-style: disc;
+  display: grid;
+  gap: 5px;
+  max-height: 132px;
+  overflow-y: auto;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+.update-notes-list li::marker {
+  color: var(--green);
+}
+
+.update-link-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+}
+
+.update-link-row code {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.update-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--panel-raised);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.update-copy-btn:hover {
+  background: var(--hover);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+
+.update-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.update-progress-head strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.update-progress-percent {
+  font-family: 'Cascadia Code', Consolas, monospace;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.update-bar {
+  position: relative;
   height: 8px;
-  accent-color: var(--accent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--border) 75%, var(--panel));
+  overflow: hidden;
+}
+
+.update-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--green), var(--accent));
+  transition: width 0.22s ease-out;
+  position: relative;
+  overflow: hidden;
+}
+
+.update-bar-fill::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgb(255 255 255 / 32%) 50%,
+    transparent 100%
+  );
+  animation: update-shimmer 1.6s linear infinite;
+}
+
+.update-bar.is-indeterminate .update-bar-fill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  animation: update-indeterminate 1.4s ease-in-out infinite;
+}
+
+.update-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-family: 'Cascadia Code', Consolas, monospace;
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.update-steps {
+  margin: 2px 0 0;
+  padding: 9px 0 0;
+  border-top: 1px solid var(--border);
+  list-style: none;
+  display: grid;
+  gap: 7px;
+}
+
+.update-steps li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--faint);
+}
+
+.update-steps li[data-state='active'] {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.update-steps li[data-state='active'] svg {
+  color: var(--accent);
+}
+
+.update-steps li[data-state='done'] {
+  color: var(--muted);
+}
+
+.update-steps li[data-state='done'] svg {
+  color: var(--green);
+}
+
+.update-step-dot {
+  width: 6px;
+  height: 6px;
+  margin: 0 4px;
+  border-radius: 999px;
+  background: var(--faint);
+}
+
+.update-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, #d4941e 50%, var(--border));
+  background: color-mix(in srgb, #d4941e 9%, var(--panel));
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text);
+}
+
+.update-warning svg {
+  color: #b77b12;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+:root:not([data-theme='light']) .update-warning svg {
+  color: #f0bc58;
+}
+
+.update-error-card {
+  display: grid;
+  gap: 8px;
+  padding: 11px 13px;
+  margin-bottom: 12px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--danger) 55%, var(--border));
+  background: color-mix(in srgb, var(--danger) 8%, var(--panel));
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--danger);
+}
+
+.update-error-card p {
+  margin: 0;
+}
+
+.update-error-card summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.update-error-card code {
+  display: block;
+  margin-top: 6px;
+  padding: 7px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 11px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.update-actions {
+  margin-top: 4px;
+}
+
+.update-spin {
+  animation: update-spin 0.9s linear infinite;
+}
+
+@keyframes update-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes update-shimmer {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes update-indeterminate {
+  0% {
+    left: -38%;
+  }
+  100% {
+    left: 100%;
+  }
+}
+
+@keyframes update-dot-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 6%, transparent);
+  }
+}
+
+@media (max-width: 640px) {
+  .update-pill-version {
+    display: none;
+  }
 }
