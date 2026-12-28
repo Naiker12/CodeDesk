@@ -489,13 +489,11 @@ export default function App() {
                 const downloadItems =
                   group?.items.filter(item => item.action === 'download') ?? [];
                 const isWin = platform.id === 'windows';
-                const androidBuild = platform.id === 'android'
-                  ? group?.items.find(item => item.action === 'external') : undefined;
-                const isDisabled = Boolean(platform.disabled) || (!isWin && downloadItems.length === 0 && !androidBuild);
+                const isDisabled = Boolean(platform.disabled) || (!isWin && downloadItems.length === 0);
                 const status = isWin ? `Disponible ${release.tagName}` : platform.status;
                 const actionLabel = isWin ? `Descargar ${release.tagName}` : platform.actionLabel;
                 const artifacts =
-                  group && downloadItems.length > 0 && (isWin || platform.id === 'android')
+                  group && downloadItems.length > 0 && isWin
                     ? downloadItems.map(item =>
                         item.size
                           ? `${item.label.replace(/^Instalador |^Versión |^Servidor /, '')} (${item.size})`
@@ -529,13 +527,6 @@ export default function App() {
                       >
                         {platform.actionLabel}
                       </Button>
-                    ) : androidBuild ? (
-                      <Button asChild size="sm" className="platform-btn">
-                        <a href={androidBuild.href} target="_blank" rel="noopener noreferrer">
-                          <ArrowUpRight size={15} aria-hidden="true" />
-                          Obtener APK
-                        </a>
-                      </Button>
                     ) : group && downloadItems.length > 1 ? (
                       <DownloadCombobox
                         label={actionLabel}
@@ -559,7 +550,7 @@ export default function App() {
                       >
                         <a href={downloadItems[0].href} download rel="noopener noreferrer">
                           <Download size={15} strokeWidth={2.5} aria-hidden="true" />
-                          Descargar
+                          {platform.id === 'android' ? 'Descargar APK' : 'Descargar'}
                         </a>
                       </Button>
                     ) : (
@@ -578,7 +569,7 @@ export default function App() {
               })}
             </div>
             <p className="platform-note">
-              Android: abre una compilación correcta y descarga la APK en Artifacts (requiere cuenta de GitHub).
+              Android: descarga la APK directamente e instálala en tu teléfono, sin iniciar sesión en GitHub.
               iOS sigue en la hoja de ruta.
             </p>
           </div>

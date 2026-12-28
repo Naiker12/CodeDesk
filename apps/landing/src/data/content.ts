@@ -8,19 +8,20 @@ const RELEASE_DL_BASE = 'https://github.com/Naiker12/CodeDesk/releases/download/
 export const LICENSE_URL = 'https://github.com/Naiker12/CodeDesk/blob/main/LICENSE';
 export const SECURITY_URL = 'https://github.com/Naiker12/CodeDesk/blob/main/SECURITY.md';
 export const DOCS_URL = 'https://github.com/Naiker12/CodeDesk/blob/main/docs/release-and-testing.md';
-export const ANDROID_BUILDS_URL = `${REPO_URL}/actions/workflows/android-core.yml?query=is%3Asuccess`;
+export const ANDROID_APK_URL = `${REPO_URL}/releases/download/v0.2.3/CodeDesk-v0.2.3-android-arm64-v8a.apk`;
 export const ANDROID_DOWNLOAD_GROUP: DownloadGroup = {
   id: 'android',
   label: 'Android arm64 · APK de pruebas',
   items: [{
-    id: 'android-builds',
-    label: 'Obtener APK para Android',
-    fileName: 'APK en Artifacts de la última compilación correcta',
+    id: 'android-apk',
+    label: 'Descargar APK para Android',
+    fileName: 'CodeDesk-v0.2.3-android-arm64-v8a.apk',
+    size: '32.74 MB',
     badge: 'Pruebas',
     icon: 'android',
-    action: 'external',
-    href: ANDROID_BUILDS_URL,
-    keywords: 'android apk telefono movil arm64 aarch64 descarga pruebas github actions',
+    action: 'download',
+    href: ANDROID_APK_URL,
+    keywords: 'android apk telefono movil arm64 aarch64 descarga directa pruebas',
   }],
 };
 
@@ -365,9 +366,9 @@ export const PLATFORMS: readonly PlatformCard[] = [
     status: 'Disponible · Pruebas',
     available: true,
     description: 'Conecta desde tu teléfono al PC con CodeDesk. Instala la APK y autoriza la solicitud en Windows.',
-    artifacts: ['Android 7.0 o superior · arm64-v8a', 'APK en Artifacts de GitHub Actions', 'Requiere iniciar sesión en GitHub'],
-    actionLabel: 'Obtener APK',
-    href: ANDROID_BUILDS_URL,
+    artifacts: ['Android 7.0 o superior · arm64-v8a', 'APK de pruebas · Descarga directa', 'Sin cuenta de GitHub'],
+    actionLabel: 'Descargar APK',
+    href: ANDROID_APK_URL,
   },
   {
     id: 'ios',
@@ -416,6 +417,6 @@ export const FAQS: readonly FaqItem[] = [
   {
     question: '¿Está disponible para Android, iOS, Linux y macOS?',
     answer:
-      'Android ya está disponible como APK de pruebas para teléfonos arm64 con Android 7.0 o superior. Abre una compilación correcta en GitHub Actions y descarga su APK en Artifacts; necesitas iniciar sesión en GitHub. El PC sigue siendo el host y debes aceptar allí la solicitud. Windows tiene la app de escritorio; Linux y macOS disponen del servidor rendezvous. El cliente iOS sigue pendiente.',
+      'Android ya está disponible como APK de pruebas para teléfonos arm64 con Android 7.0 o superior. Pulsa Descargar APK e instálala en tu teléfono; no necesitas cuenta de GitHub. El PC sigue siendo el host y debes aceptar allí la solicitud. Windows tiene la app de escritorio; Linux y macOS disponen del servidor rendezvous. El cliente iOS sigue pendiente.',
   },
 ];
