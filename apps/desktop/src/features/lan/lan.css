@@ -1,104 +1,309 @@
 /* Copyright (c) 2026 Naiker Codes */
 /* SPDX-License-Identifier: AGPL-3.0-only */
 
+.dialog-content.lan-dialog {
+  width: min(820px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+}
+
+.dialog-content.lan-dialog .dialog-body {
+  padding: 24px 26px 22px;
+}
+
+.dialog-content.lan-dialog .dialog-description {
+  margin: 4px 0 18px;
+}
+
 .lan-panel {
+  container-type: inline-size;
   display: grid;
   gap: 14px;
 }
 
+.lan-panel .button-sm,
+.dialog-content .lan-panel .button-sm {
+  min-height: 34px;
+  padding: 0 11px;
+  font-size: 12px;
+  gap: 6px;
+}
+
+.lan-layout {
+  display: grid;
+  gap: 14px;
+  align-items: stretch;
+}
+
+.lan-panel[data-has-qr='true'] .lan-layout {
+  grid-template-columns: minmax(0, 1fr) 256px;
+}
+
+.lan-main-col {
+  display: grid;
+  gap: 12px;
+  align-content: start;
+  min-width: 0;
+}
+
 .lan-status-bar {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 12px 14px;
+  gap: 12px;
+  padding: 13px 15px;
   border: 1px solid var(--border);
-  border-radius: 9px;
+  border-radius: 10px;
   background: var(--input);
+  transition: border-color 0.2s ease, background 0.2s ease;
 }
 
 .lan-status-bar[data-active='true'] {
-  border-color: var(--green);
+  border-color: color-mix(in srgb, var(--green) 65%, var(--border));
+  background: color-mix(in srgb, var(--green) 5%, var(--input));
 }
 
 .lan-status-copy {
   display: grid;
-  gap: 3px;
+  gap: 4px;
   min-width: 0;
 }
 
-.lan-status-copy strong {
+.lan-status-head {
   display: flex;
   align-items: center;
-  gap: 7px;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.lan-status-head strong {
   font-size: 13.5px;
+  font-weight: 600;
   color: var(--text);
 }
 
-.lan-status-copy span,
-.lan-status-copy code {
-  font-size: 12px;
-  color: var(--muted);
+.lan-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--faint);
+  flex-shrink: 0;
+}
+
+.lan-status-bar[data-active='true'] .lan-status-dot {
+  background: var(--green);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 20%, transparent);
+}
+
+.lan-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--green) 40%, var(--border));
+  background: color-mix(in srgb, var(--green) 10%, var(--panel));
+  color: var(--green);
+  font-size: 11px;
+  font-weight: 500;
+  font-family: 'Cascadia Code', Consolas, monospace;
+}
+
+.lan-url-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+
+.lan-url-row code {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text);
   word-break: break-all;
+}
+
+.lan-inline-copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  color: var(--muted);
+}
+
+.lan-inline-copy:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.lan-status-note {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.lan-status-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.lan-panel .lan-icon-btn,
+.dialog-content .lan-panel .lan-icon-btn {
+  width: 34px;
+  height: 34px;
+  min-height: 34px;
+  padding: 0;
 }
 
 .lan-controls-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 110px;
+  grid-template-columns: minmax(0, 1fr) 104px;
   gap: 10px;
+  align-items: end;
 }
 
-.lan-controls-grid label {
+.lan-field {
   display: grid;
   gap: 6px;
-  font-size: 12px;
-  color: var(--text);
+  min-width: 0;
 }
 
-.lan-controls-grid select,
-.lan-controls-grid input {
+.lan-field-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.lan-panel .cd-combobox-input-group {
   min-height: 38px;
-  padding: 7px 10px;
-  border-radius: 7px;
+  border-radius: 8px;
+}
+
+.lan-panel .cd-combobox-input {
+  height: 36px;
+  font-size: 13px;
+}
+
+.lan-option-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.lan-option-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lan-option-tag {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.lan-option-tag[data-kind='warn'] {
+  border-color: color-mix(in srgb, #d4941e 55%, var(--border));
+  color: #b77b12;
+  background: color-mix(in srgb, #d4941e 10%, transparent);
+}
+
+:root:not([data-theme='light']) .lan-option-tag[data-kind='warn'] {
+  color: #f0bc58;
+}
+
+.lan-option-tag[data-kind='ok'] {
+  border-color: color-mix(in srgb, var(--green) 45%, var(--border));
+  color: var(--green);
+  background: color-mix(in srgb, var(--green) 10%, transparent);
+}
+
+.lan-port-input {
+  width: 100%;
+  height: 38px;
+  padding: 0 11px;
+  border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--input);
   color: var(--text);
+  font-family: 'Cascadia Code', Consolas, monospace;
   font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.lan-port-input:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
 }
 
 .lan-alert {
   display: grid;
-  gap: 10px;
+  gap: 8px;
   padding: 12px 14px;
-  border-radius: 9px;
-  border: 1px solid #d4941e;
-  background: color-mix(in srgb, #d4941e 10%, var(--panel));
-  font-size: 12.5px;
-  line-height: 1.5;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, #d4941e 65%, var(--border));
+  background: color-mix(in srgb, #d4941e 9%, var(--panel));
+  font-size: 12px;
+  line-height: 1.48;
   color: var(--text);
 }
 
 .lan-alert[data-kind='ok'] {
-  border-color: var(--green);
-  background: color-mix(in srgb, var(--green) 10%, var(--panel));
+  border-color: color-mix(in srgb, var(--green) 60%, var(--border));
+  background: color-mix(in srgb, var(--green) 8%, var(--panel));
 }
 
 .lan-alert-head {
   display: flex;
   align-items: center;
   gap: 8px;
+  font-size: 12.5px;
   font-weight: 600;
+}
+
+.lan-alert-head svg {
+  flex-shrink: 0;
+  color: #b77b12;
+}
+
+:root:not([data-theme='light']) .lan-alert-head svg {
+  color: #f0bc58;
+}
+
+.lan-alert[data-kind='ok'] .lan-alert-head svg {
+  color: var(--green);
+}
+
+.lan-alert-body {
+  margin: 0;
+  color: color-mix(in srgb, var(--text) 82%, var(--muted));
 }
 
 .lan-alert-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 7px;
+  margin-top: 2px;
+}
+
+.lan-alert-actions .button-outline {
+  background: color-mix(in srgb, var(--panel) 82%, transparent);
 }
 
 .lan-command {
-  margin: 0;
+  margin: 2px 0 0;
   padding: 9px 10px;
   border-radius: 7px;
   border: 1px solid var(--border);
@@ -110,57 +315,124 @@
   color: var(--muted);
 }
 
-.lan-qr-card {
+.lan-relay-card {
   display: flex;
   align-items: center;
-  gap: 16px;
-  padding: 14px;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 15px;
   border: 1px solid var(--border);
-  border-radius: 9px;
+  border-radius: 10px;
   background: var(--panel-raised);
 }
 
-.lan-qr-svg {
-  border-radius: 8px;
-  flex-shrink: 0;
-  box-shadow: 0 2px 10px rgb(0 0 0 / 18%);
-}
-
-.lan-qr-copy {
-  display: grid;
-  gap: 8px;
-  min-width: 0;
-}
-
-.lan-qr-copy strong {
-  font-size: 13.5px;
+.lan-relay-card strong {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
   color: var(--text);
 }
 
-.lan-qr-copy p {
-  margin: 0;
+.lan-relay-card p {
+  margin: 3px 0 0;
   font-size: 12px;
-  line-height: 1.5;
+  line-height: 1.45;
   color: var(--muted);
 }
 
-.lan-qr-actions {
+.lan-qr-card {
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 16px 16px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-raised);
+  text-align: center;
+  min-width: 0;
+}
+
+.lan-qr-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.lan-qr-head strong {
+  font-weight: 600;
+}
+
+.lan-qr-frame {
+  padding: 8px;
+  border-radius: 10px;
+  background: #ffffff;
+  border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  display: grid;
+  place-items: center;
+}
+
+.lan-qr-svg {
+  display: block;
+  border-radius: 4px;
+}
+
+.lan-qr-hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.lan-qr-hint strong {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.lan-qr-url {
+  display: block;
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--input);
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lan-qr-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+  width: 100%;
 }
 
 .lan-tips {
   display: grid;
-  gap: 6px;
-  padding-top: 8px;
-  border-top: 1px solid var(--border);
-  font-size: 12px;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  padding: 11px 14px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--input) 70%, var(--panel));
+  font-size: 11.5px;
   line-height: 1.5;
   color: var(--muted);
 }
 
 .lan-tips strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.lan-tips em {
+  font-style: normal;
   color: var(--text);
 }
 
@@ -172,12 +444,29 @@
   margin-top: 4px;
 }
 
-@media (max-width: 620px) {
+@container (max-width: 640px) {
+  .lan-panel[data-has-qr='true'] .lan-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .lan-controls-grid {
+    grid-template-columns: minmax(0, 1fr) 96px;
+  }
+
+  .lan-tips {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+}
+
+@container (max-width: 420px) {
   .lan-controls-grid {
     grid-template-columns: 1fr;
   }
-  .lan-qr-card {
-    flex-direction: column;
-    align-items: flex-start;
+}
+
+@media (max-width: 640px) {
+  .dialog-content.lan-dialog .dialog-body {
+    padding: 18px 18px 16px;
   }
 }

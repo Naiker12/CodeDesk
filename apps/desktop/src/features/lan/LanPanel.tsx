@@ -1,20 +1,30 @@
 // Copyright (c) 2026 Naiker Codes
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   Copy,
+  Link2,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
   Smartphone,
+  Terminal,
   Wifi,
 } from 'lucide-react';
 import { lanClient, type LanInfoDto } from '../../shared/ipc/client';
 import { encodePairingUri } from '../../shared/lib/server-uri';
 import { useStore } from '../../shared/lib/store';
 import { Button } from '../../shared/ui/button';
+import {
+  Combobox,
+  ComboboxContent,
+  ComboboxEmpty,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxList,
+} from '../../shared/ui/combobox';
 import { QrCode } from './QrCode';
 import './lan.css';
 
@@ -23,20 +33,31 @@ interface LanPanelProps {
   onServerUrlApplied?: (url: string) => void;
 }
 
+interface AdapterOption {
+  value: string;
+  label: string;
+  meta: string;
+  isPublic: boolean;
+}
+
 export function LanPanel({ notify, onServerUrlApplied }: LanPanelProps) {
   const { localId, alias, server, setServer, allowRelay, setAllowRelay } = useStore();
   const [info, setInfo] = useState<LanInfoDto | null>(null);
   const [bindIp, setBindIp] = useState('');
   const [port, setPort] = useState('21116');
   const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(lanClient.isAvailable());
   const [error, setError] = useState('');
   const [showCommand, setShowCommand] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<'url' | 'uri' | 'cmd' | 'status' | null>(null);
   const desktop = lanClient.isAvailable();
 
-  async function refresh() {
+  async function refresh(force = false) {
     if (!desktop) return;
+    setLoading(true);
+    setError('');
     try {
-      const next = await lanClient.getInfo();
+      const next = await lanClient.getInfo(force);
       if (!next) return;
       setInfo(next);
       setPort(String(next.port));
@@ -50,17 +71,25 @@ export function LanPanel({ notify, onServerUrlApplied }: LanPanelProps) {
       });
     } catch (e) {
       setError(String(e));
+    } finally {
+      setLoading(false);
     }
   }
 
   useEffect(() => {
-    void refresh();
+    void refresh(false);
   }, [desktop]);
 
   useEffect(() => {
     if (!info?.running) return;
     void lanClient.updateMeta({ alias, deviceId: localId, relay: allowRelay }).catch(() => {});
   }, [alias, localId, allowRelay, info?.running]);
+
+  useEffect(() => {
+    if (!copiedKey) return;
+    const timer = window.setTimeout(() => setCopiedKey(null), 1800);
+    return () => window.clearTimeout(timer);
+  }, [copiedKey]);
 
   async function toggleServer() {
     if (!desktop || busy) return;
@@ -119,18 +148,49 @@ export function LanPanel({ notify, onServerUrlApplied }: LanPanelProps) {
     }
   }
 
-  async function copyText(text: string, message: string) {
+  async function copyText(
+    text: string,
+    message: string,
+    key: 'url' | 'uri' | 'cmd' | 'status',
+  ) {
     try {
       await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
       notify(message);
     } catch {
       notify('No se pudo copiar. Selecciona el texto manualmente.');
     }
   }
 
+  const adapterOptions = useMemo<AdapterOption[]>(() => {
+    const rows = (info?.adapters ?? []).map(a => {
+      const kindLabel = a.kind === 'ethernet' ? 'Cable' : a.kind === 'wifi' ? 'Wi-Fi' : a.kind;
+      const profileLabel =
+        a.profile === 'public' ? 'Pública' : a.profile === 'private' ? 'Privada' : '';
+      return {
+        value: a.ip,
+        label: `${a.alias} (${kindLabel}) · ${a.ip}`,
+        meta: profileLabel,
+        isPublic: a.profile === 'public',
+      };
+    });
+    rows.push({
+      value: '0.0.0.0',
+      label: 'Todas las redes locales (0.0.0.0)',
+      meta: '',
+      isPublic: false,
+    });
+    return rows;
+  }, [info?.adapters]);
+
+  const selectedAdapterOption =
+    adapterOptions.find(opt => opt.value === bindIp) ?? adapterOptions[0] ?? null;
+
   const pairingUrl = info?.url ?? (server || null);
   const pairingUri = pairingUrl ? encodePairingUri(pairingUrl, localId) : null;
   const activeAdapter = info?.adapters.find(a => a.ip === bindIp);
+  const isRunning = Boolean(info?.running);
+  const isPublicProfile = Boolean(info?.hasPublicAdapter || activeAdapter?.profile === 'public');
 
   if (!desktop) {
     return (
@@ -144,198 +204,259 @@ export function LanPanel({ notify, onServerUrlApplied }: LanPanelProps) {
   }
 
   return (
-    <div className="lan-panel">
-      <div className="lan-status-bar" data-active={info?.running ? 'true' : 'false'}>
-        <div className="lan-status-copy">
-          <strong>
-            <Wifi size={15} />
-            {info?.running ? 'Servidor LAN activo' : 'Servidor LAN apagado'}
-          </strong>
-          {info?.running && info.url ? (
-            <>
-              <code>{info.url}</code>
-              <span>
-                {info.discoveryRunning
-                  ? `Descubrimiento automático activo (UDP ${info.discoveryPort})`
-                  : `Descubrimiento UDP ${info.discoveryPort} ocupado; usa el QR o la URL`}
+    <div className="lan-panel" data-has-qr={pairingUri && pairingUrl ? 'true' : 'false'}>
+      <div className="lan-layout">
+        <div className="lan-main-col">
+          <div className="lan-status-bar" data-active={isRunning ? 'true' : 'false'}>
+            <div className="lan-status-copy">
+              <div className="lan-status-head">
+                <span className="lan-status-dot" aria-hidden="true" />
+                <strong>{isRunning ? 'Servidor LAN activo' : 'Servidor LAN apagado'}</strong>
+                {isRunning && (
+                  <span className="lan-status-badge">
+                    <Wifi size={12} aria-hidden="true" />
+                    {info?.discoveryRunning ? `UDP ${info.discoveryPort}` : 'Manual'}
+                  </span>
+                )}
+              </div>
+              {isRunning && info?.url ? (
+                <div className="lan-url-row">
+                  <code>{info.url}</code>
+                  <button
+                    type="button"
+                    className="lan-inline-copy"
+                    aria-label="Copiar URL del servidor LAN"
+                    title="Copiar URL"
+                    onClick={() => void copyText(info.url!, 'URL copiada', 'status')}
+                  >
+                    {copiedKey === 'status' ? <Check size={13} /> : <Copy size={13} />}
+                  </button>
+                  <span className="lan-status-note">
+                    {info.discoveryRunning
+                      ? 'Descubrimiento activo'
+                      : `Puerto UDP ${info.discoveryPort} ocupado`}
+                  </span>
+                </div>
+              ) : loading && !info ? (
+                <span className="lan-status-note">
+                  Detectando redes locales y estado del Firewall…
+                </span>
+              ) : (
+                <span className="lan-status-note">
+                  PC por cable Ethernet + celular en Wi-Fi del mismo router.
+                </span>
+              )}
+            </div>
+            <div className="lan-status-controls">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="lan-icon-btn"
+                aria-label="Actualizar redes locales"
+                title="Actualizar redes locales"
+                disabled={busy || loading}
+                onClick={() => void refresh(true)}
+              >
+                <RefreshCw size={14} />
+              </Button>
+              <button
+                type="button"
+                role="switch"
+                className="settings-switch"
+                aria-label="Servidor local (LAN)"
+                aria-checked={isRunning}
+                disabled={busy || (loading && !info)}
+                onClick={() => void toggleServer()}
+              >
+                <span />
+              </button>
+            </div>
+          </div>
+
+          <div className="lan-controls-grid">
+            <div className="lan-field">
+              <span className="lan-field-label" id="lan-interface-label">
+                Interfaz de red
               </span>
-            </>
-          ) : (
-            <span>
-              Ideal cuando el PC usa cable Ethernet y el celular Wi-Fi en el mismo router.
-            </span>
-          )}
-        </div>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            aria-label="Actualizar redes locales"
-            disabled={busy}
-            onClick={() => void refresh()}
-          >
-            <RefreshCw size={14} />
-          </Button>
-          <button
-            type="button"
-            role="switch"
-            className="settings-switch"
-            aria-label="Servidor local (LAN)"
-            aria-checked={Boolean(info?.running)}
-            disabled={busy}
-            onClick={() => void toggleServer()}
-          >
-            <span />
-          </button>
-        </div>
-      </div>
+              <Combobox
+                items={adapterOptions}
+                value={selectedAdapterOption}
+                itemToStringLabel={(opt: AdapterOption) => opt.label}
+                itemToStringValue={(opt: AdapterOption) => opt.value}
+                onValueChange={(next: AdapterOption | null) => {
+                  if (next) setBindIp(next.value);
+                }}
+                disabled={busy || isRunning || (loading && !info)}
+                autoHighlight
+              >
+                <ComboboxInput
+                  aria-labelledby="lan-interface-label"
+                  placeholder={
+                    loading && !info ? 'Detectando interfaces…' : 'Seleccionar interfaz…'
+                  }
+                />
+                <ComboboxContent align="start">
+                  <ComboboxEmpty>Sin interfaces coincidentes.</ComboboxEmpty>
+                  <ComboboxList>
+                    {(opt: AdapterOption) => (
+                      <ComboboxItem key={opt.value} value={opt}>
+                        <span className="lan-option-row">
+                          <span className="lan-option-label">{opt.label}</span>
+                          {opt.meta && (
+                            <span
+                              className="lan-option-tag"
+                              data-kind={opt.isPublic ? 'warn' : 'ok'}
+                            >
+                              {opt.meta}
+                            </span>
+                          )}
+                        </span>
+                      </ComboboxItem>
+                    )}
+                  </ComboboxList>
+                </ComboboxContent>
+              </Combobox>
+            </div>
+            <label className="lan-field">
+              <span className="lan-field-label">Puerto TCP</span>
+              <input
+                type="number"
+                className="lan-port-input"
+                min={1024}
+                max={65535}
+                disabled={busy || isRunning}
+                value={port}
+                onChange={e => setPort(e.target.value)}
+              />
+            </label>
+          </div>
 
-      <div className="lan-controls-grid">
-        <label>
-          Interfaz de red (Ethernet / Wi-Fi)
-          <select
-            aria-label="Interfaz de red local"
-            value={bindIp}
-            disabled={busy || Boolean(info?.running)}
-            onChange={e => setBindIp(e.target.value)}
-          >
-            {info?.adapters.map(a => (
-              <option key={a.ip} value={a.ip}>
-                {a.alias} ({a.kind === 'ethernet' ? 'Cable' : a.kind === 'wifi' ? 'Wi-Fi' : a.kind}) · {a.ip}
-                {a.profile === 'public' ? ' · Pública' : a.profile === 'private' ? ' · Privada' : ''}
-              </option>
+          {info?.platformSupportsFirewall &&
+            (info.firewallReady ? (
+              <div className="lan-alert" data-kind="ok">
+                <div className="lan-alert-head">
+                  <ShieldCheck size={16} aria-hidden="true" />
+                  <span>Firewall listo para red local (LocalSubnet).</span>
+                </div>
+              </div>
+            ) : (
+              <div className="lan-alert" role="note">
+                <div className="lan-alert-head">
+                  <ShieldAlert size={16} aria-hidden="true" />
+                  <span>
+                    {isPublicProfile
+                      ? 'Perfil «Pública»: Windows puede bloquear al celular en Wi-Fi.'
+                      : 'Reglas de Firewall para red local pendientes.'}
+                  </span>
+                </div>
+                <p className="lan-alert-body">
+                  Solo abre tu subred local (<code>LocalSubnet</code>), nunca Internet. No lo
+                  actives en redes públicas.
+                </p>
+                <div className="lan-alert-actions">
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => void configureFirewall()}
+                  >
+                    Permitir en Firewall
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setShowCommand(v => !v)}
+                  >
+                    <Terminal size={13} aria-hidden="true" />
+                    {showCommand ? 'Ocultar' : 'Ver comando'}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void copyText(info.firewallCommand, 'Comando copiado', 'cmd')}
+                  >
+                    {copiedKey === 'cmd' ? <Check size={13} /> : <Copy size={13} />}
+                    {copiedKey === 'cmd' ? 'Copiado' : 'Copiar'}
+                  </Button>
+                </div>
+                {showCommand && <pre className="lan-command">{info.firewallCommand}</pre>}
+              </div>
             ))}
-            <option value="0.0.0.0">Todas las redes locales (0.0.0.0)</option>
-          </select>
-        </label>
-        <label>
-          Puerto TCP
-          <input
-            type="number"
-            min={1024}
-            max={65535}
-            disabled={busy || Boolean(info?.running)}
-            value={port}
-            onChange={e => setPort(e.target.value)}
-          />
-        </label>
-      </div>
 
-      {info?.platformSupportsFirewall && (info.firewallReady ? (
-        <div className="lan-alert" data-kind="ok">
-          <div className="lan-alert-head">
-            <ShieldCheck size={16} />
-            Firewall listo para red local (LocalSubnet).
+          <div className="lan-relay-card">
+            <div>
+              <strong>Permitir relay cifrado iroh</strong>
+              <p>Para datos móviles (4G/5G), otro router o Wi-Fi aislado.</p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              className="settings-switch"
+              aria-label="Permitir relay cifrado iroh"
+              aria-checked={allowRelay}
+              onClick={() => {
+                const next = !allowRelay;
+                setAllowRelay(next);
+                notify(next ? 'Relay cifrado activado' : 'Relay cifrado desactivado');
+              }}
+            >
+              <span />
+            </button>
           </div>
         </div>
-      ) : (
-        <div className="lan-alert" role="note">
-          <div className="lan-alert-head">
-            <ShieldAlert size={16} />
-            {info.hasPublicAdapter || activeAdapter?.profile === 'public'
-              ? 'Tu conexión está en perfil «Pública». Windows puede bloquear el celular en Wi-Fi.'
-              : 'Reglas de Firewall para red local pendientes.'}
-          </div>
-          <span>
-            Al permitirlo se crean reglas únicamente para tu subred local (<code>LocalSubnet</code>),
-            nunca abiertas a Internet. Si estás en una red pública (café/hotel), no actives el servidor LAN.
-          </span>
-          <div className="lan-alert-actions">
-            <Button type="button" size="sm" disabled={busy} onClick={() => void configureFirewall()}>
-              Permitir en Firewall (solo red local)
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => setShowCommand(v => !v)}
-            >
-              {showCommand ? 'Ocultar comando' : 'Ver comando'}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => void copyText(info.firewallCommand, 'Comando copiado')}
-            >
-              <Copy size={13} />
-              Copiar comando
-            </Button>
-          </div>
-          {showCommand && <pre className="lan-command">{info.firewallCommand}</pre>}
-        </div>
-      ))}
 
-      {pairingUri && pairingUrl && (
-        <div className="lan-qr-card">
-          <QrCode value={pairingUri} size={146} />
-          <div className="lan-qr-copy">
-            <strong>
-              <Smartphone size={14} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 6 }} />
-              Emparejar celular
-            </strong>
-            <p>
-              Escanea este QR con la cámara de tu teléfono o usa «Buscar PC en mi red» en la app
-              Android. La OTP temporal nunca se incluye en el QR.
+        {pairingUri && pairingUrl && (
+          <aside className="lan-qr-card" aria-label="Código QR para emparejar celular">
+            <div className="lan-qr-head">
+              <Smartphone size={15} aria-hidden="true" />
+              <strong>Emparejar celular</strong>
+            </div>
+            <div className="lan-qr-frame">
+              <QrCode value={pairingUri} size={164} />
+            </div>
+            <p className="lan-qr-hint">
+              Escanea el QR o pulsa <strong>«Buscar en red»</strong> en Android. La OTP nunca se
+              incluye.
             </p>
+            <code className="lan-qr-url" title={pairingUrl}>
+              {pairingUrl}
+            </code>
             <div className="lan-qr-actions">
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => void copyText(pairingUri, 'Enlace codedesk:// copiado')}
+                onClick={() => void copyText(pairingUri, 'Enlace codedesk:// copiado', 'uri')}
               >
-                <Check size={13} />
-                Copiar enlace
+                {copiedKey === 'uri' ? <Check size={13} /> : <Link2 size={13} />}
+                {copiedKey === 'uri' ? 'Copiado' : 'Enlace'}
               </Button>
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => void copyText(pairingUrl, 'URL copiada')}
+                onClick={() => void copyText(pairingUrl, 'URL copiada', 'url')}
               >
-                <Copy size={13} />
-                Copiar URL
+                {copiedKey === 'url' ? <Check size={13} /> : <Copy size={13} />}
+                {copiedKey === 'url' ? 'Copiado' : 'URL'}
               </Button>
             </div>
-          </div>
-        </div>
-      )}
-
-      <div className="setting-row">
-        <div>
-          <strong>Permitir relay cifrado iroh (otras redes)</strong>
-          <p>
-            Úsalo si el celular está en datos móviles (4G/5G), otro router o una red Wi-Fi con
-            aislamiento de clientes.
-          </p>
-        </div>
-        <button
-          type="button"
-          role="switch"
-          className="settings-switch"
-          aria-label="Permitir relay cifrado iroh"
-          aria-checked={allowRelay}
-          onClick={() => {
-            const next = !allowRelay;
-            setAllowRelay(next);
-            notify(next ? 'Relay cifrado activado' : 'Relay cifrado desactivado');
-          }}
-        >
-          <span />
-        </button>
+          </aside>
+        )}
       </div>
 
       <div className="lan-tips">
-        <span>
-          <strong>Cable Ethernet + Wi-Fi:</strong> activa el servidor LAN arriba, permite el Firewall
-          si sale el aviso y luego enciende «Recibir conexiones» en Inicio.
-        </span>
-        <span>
-          <strong>Internet / datos móviles:</strong> usa un servidor rendezvous propio con HTTPS
-          (Caddy/Docker) en «Servidor propio» y activa «Permitir relay» en ambos equipos.
-        </span>
+        <div>
+          <strong>Mismo router:</strong> activa <em>Servidor LAN</em>, permite el Firewall si
+          aparece y enciende <em>Recibir conexiones</em> en Inicio.
+        </div>
+        <div>
+          <strong>Fuera de casa:</strong> configura un servidor HTTPS en <em>Servidor propio</em> y
+          activa <em>Permitir relay</em> en ambos equipos.
+        </div>
       </div>
 
       {(error || info?.lastError) && (

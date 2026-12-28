@@ -89,25 +89,31 @@ impl RunningLan {
     }
 }
 
-pub struct LanState {
+const PROBE_CACHE_TTL: Duration = Duration::from_secs(10);
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LanUrlsDto {
+    pub running: bool,
+    pub url: Option<String>,
+    pub local_host_url: Option<String>,
+}
+
+struct ProbeCache {
+    fetched_at: Instant,
+    adapters: Vec<LanAdapterDto>,
+    firewall_ready: bool,
+}
+
+struct LanStateInner {
     db_path: PathBuf,
     running: Mutex<Option<RunningLan>>,
     meta: Arc<Mutex<LanMeta>>,
     last_error: Arc<Mutex<Option<String>>>,
+    probe_cache: Mutex<Option<ProbeCache>>,
 }
 
-impl LanState {
-    pub fn new(db_path: PathBuf) -> Self {
-        Self {
-            db_path,
-            running: Mutex::new(None),
-            meta: Arc::new(Mutex::new(LanMeta::default())),
-            last_error: Arc::new(Mutex::new(None)),
-        }
-    }
-}
-
-impl Drop for LanState {
+impl Drop for LanStateInner {
     fn drop(&mut self) {
         if let Some(mut r) = self
             .running
@@ -116,6 +122,24 @@ impl Drop for LanState {
             .take()
         {
             r.stop();
+        }
+    }
+}
+
+pub struct LanState {
+    inner: Arc<LanStateInner>,
+}
+
+impl LanState {
+    pub fn new(db_path: PathBuf) -> Self {
+        Self {
+            inner: Arc::new(LanStateInner {
+                db_path,
+                running: Mutex::new(None),
+                meta: Arc::new(Mutex::new(LanMeta::default())),
+                last_error: Arc::new(Mutex::new(None)),
+                probe_cache: Mutex::new(None),
+            }),
         }
     }
 }
@@ -381,13 +405,61 @@ fn current_firewall_command(port: u16) -> String {
     }
 }
 
-fn snapshot_info(state: &LanState, default_port: u16) -> LanInfoDto {
+fn cached_probe(inner: &LanStateInner, force_refresh: bool) -> (Vec<LanAdapterDto>, bool) {
+    if !force_refresh
+        && let Ok(guard) = inner.probe_cache.lock()
+        && let Some(entry) = guard.as_ref()
+        && entry.fetched_at.elapsed() < PROBE_CACHE_TTL
+    {
+        return (entry.adapters.clone(), entry.firewall_ready);
+    }
     let (adapters, firewall_ready) = detect_adapters_and_firewall();
+    if let Ok(mut guard) = inner.probe_cache.lock() {
+        *guard = Some(ProbeCache {
+            fetched_at: Instant::now(),
+            adapters: adapters.clone(),
+            firewall_ready,
+        });
+    }
+    (adapters, firewall_ready)
+}
+
+fn invalidate_probe_cache(inner: &LanStateInner) {
+    if let Ok(mut guard) = inner.probe_cache.lock() {
+        *guard = None;
+    }
+}
+
+fn current_urls(inner: &LanStateInner) -> LanUrlsDto {
+    let guard = inner.running.lock().unwrap_or_else(|p| p.into_inner());
+    match guard.as_ref() {
+        Some(r) => {
+            let local_host_ip = if r.bind_ip == "0.0.0.0" {
+                "127.0.0.1"
+            } else {
+                r.bind_ip.as_str()
+            };
+            LanUrlsDto {
+                running: true,
+                url: Some(format!("http://{}:{}", r.advertised_ip, r.port)),
+                local_host_url: Some(format!("http://{local_host_ip}:{}", r.port)),
+            }
+        }
+        None => LanUrlsDto {
+            running: false,
+            url: None,
+            local_host_url: None,
+        },
+    }
+}
+
+fn snapshot_info(inner: &LanStateInner, default_port: u16, force_refresh: bool) -> LanInfoDto {
+    let (adapters, firewall_ready) = cached_probe(inner, force_refresh);
     let has_public_adapter = adapters
         .iter()
         .any(|a| a.has_gateway && a.profile == "public");
-    let last_error = state.last_error.lock().ok().and_then(|g| g.clone());
-    let guard = state.running.lock().unwrap_or_else(|p| p.into_inner());
+    let last_error = inner.last_error.lock().ok().and_then(|g| g.clone());
+    let guard = inner.running.lock().unwrap_or_else(|p| p.into_inner());
     let (running, bind_ip, port, url, local_host_url, discovery_running) = match guard.as_ref() {
         Some(r) => {
             let local_host_ip = if r.bind_ip == "0.0.0.0" {
@@ -423,9 +495,24 @@ fn snapshot_info(state: &LanState, default_port: u16) -> LanInfoDto {
     }
 }
 
+/// Fast in-memory check (never spawns PowerShell) for host startup.
 #[tauri::command]
-pub fn get_lan_info(state: tauri::State<LanState>) -> LanInfoDto {
-    snapshot_info(&state, DEFAULT_RENDEZVOUS_PORT)
+pub fn get_lan_urls(state: tauri::State<LanState>) -> LanUrlsDto {
+    current_urls(&state.inner)
+}
+
+#[tauri::command]
+pub async fn get_lan_info(
+    state: tauri::State<'_, LanState>,
+    refresh: Option<bool>,
+) -> Result<LanInfoDto, String> {
+    let inner = Arc::clone(&state.inner);
+    let force_refresh = refresh.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        snapshot_info(&inner, DEFAULT_RENDEZVOUS_PORT, force_refresh)
+    })
+    .await
+    .map_err(|e| format!("No se pudo consultar la red local: {e}"))
 }
 
 #[tauri::command]
@@ -435,7 +522,7 @@ pub fn update_lan_meta(
     device_id: String,
     relay: bool,
 ) {
-    if let Ok(mut meta) = state.meta.lock() {
+    if let Ok(mut meta) = state.inner.meta.lock() {
         let clean_alias = sanitize_label(&alias, 60);
         if !clean_alias.is_empty() {
             meta.alias = clean_alias;
@@ -447,18 +534,16 @@ pub fn update_lan_meta(
     }
 }
 
-#[tauri::command]
-pub fn start_lan_server(
-    state: tauri::State<LanState>,
-    storage: tauri::State<crate::storage::LocalStorage>,
+fn start_lan_server_blocking(
+    inner: &LanStateInner,
     bind_ip: String,
     port: Option<u16>,
     alias: Option<String>,
     device_id: Option<String>,
     relay: Option<bool>,
-) -> Result<LanInfoDto, String> {
+) -> Result<(LanInfoDto, String), String> {
     let port = validate_port(port.unwrap_or(DEFAULT_RENDEZVOUS_PORT))?;
-    let (adapters, _) = detect_adapters_and_firewall();
+    let (adapters, _) = cached_probe(inner, false);
     let trimmed_bind = bind_ip.trim();
     let parsed_bind: Ipv4Addr = trimmed_bind
         .parse()
@@ -478,7 +563,7 @@ pub fn start_lan_server(
         trimmed_bind.to_owned()
     };
 
-    if let Ok(mut meta) = state.meta.lock() {
+    if let Ok(mut meta) = inner.meta.lock() {
         if let Some(a) = alias.as_deref() {
             let clean = sanitize_label(a, 60);
             if !clean.is_empty() {
@@ -497,7 +582,7 @@ pub fn start_lan_server(
 
     // Stop any previous embedded LAN server cleanly before re-binding.
     {
-        let mut guard = state
+        let mut guard = inner
             .running
             .lock()
             .map_err(|_| "Estado LAN no disponible")?;
@@ -505,12 +590,12 @@ pub fn start_lan_server(
             prev.stop();
         }
     }
-    if let Ok(mut err) = state.last_error.lock() {
+    if let Ok(mut err) = inner.last_error.lock() {
         *err = None;
     }
 
     let registry = Arc::new(
-        Registry::persistent(DEFAULT_TTL, &state.db_path)
+        Registry::persistent(DEFAULT_TTL, &inner.db_path)
             .map_err(|e| format!("No se pudo abrir el registro LAN: {e}"))?,
     );
     let tcp_addr = SocketAddr::new(IpAddr::V4(parsed_bind), port);
@@ -534,8 +619,8 @@ pub fn start_lan_server(
     let discovery_running = discovery_socket.is_some();
 
     let (stop_tx, stop_rx) = watch::channel(false);
-    let meta = Arc::clone(&state.meta);
-    let last_error = Arc::clone(&state.last_error);
+    let meta = Arc::clone(&inner.meta);
+    let last_error = Arc::clone(&inner.last_error);
     let adv_for_thread = advertised_ip.clone();
     let adapters_for_thread = adapters.clone();
 
@@ -630,7 +715,7 @@ pub fn start_lan_server(
         .map_err(|e| format!("No se pudo crear hilo del servidor LAN: {e}"))?;
 
     {
-        let mut guard = state
+        let mut guard = inner
             .running
             .lock()
             .map_err(|_| "Estado LAN no disponible")?;
@@ -643,79 +728,112 @@ pub fn start_lan_server(
             worker: Some(worker),
         });
     }
-    storage.append_audit_best_effort(
-        "lan_server_start",
-        None,
-        &format!(
-            "bind={parsed_bind}:{port} advertised={advertised_ip} discovery={discovery_running}"
-        ),
+    let audit = format!(
+        "bind={parsed_bind}:{port} advertised={advertised_ip} discovery={discovery_running}"
     );
-    Ok(snapshot_info(&state, port))
+    Ok((snapshot_info(inner, port, false), audit))
 }
 
 #[tauri::command]
-pub fn stop_lan_server(
-    state: tauri::State<LanState>,
-    storage: tauri::State<crate::storage::LocalStorage>,
+pub async fn start_lan_server(
+    state: tauri::State<'_, LanState>,
+    storage: tauri::State<'_, crate::storage::LocalStorage>,
+    bind_ip: String,
+    port: Option<u16>,
+    alias: Option<String>,
+    device_id: Option<String>,
+    relay: Option<bool>,
 ) -> Result<LanInfoDto, String> {
-    let stopped = {
-        let mut guard = state
-            .running
-            .lock()
-            .map_err(|_| "Estado LAN no disponible")?;
-        if let Some(mut running) = guard.take() {
-            running.stop();
-            true
-        } else {
-            false
-        }
-    };
+    let inner = Arc::clone(&state.inner);
+    let (info, audit) = tauri::async_runtime::spawn_blocking(move || {
+        start_lan_server_blocking(&inner, bind_ip, port, alias, device_id, relay)
+    })
+    .await
+    .map_err(|e| format!("No se pudo iniciar el servidor LAN: {e}"))??;
+    storage.append_audit_best_effort("lan_server_start", None, &audit);
+    Ok(info)
+}
+
+#[tauri::command]
+pub async fn stop_lan_server(
+    state: tauri::State<'_, LanState>,
+    storage: tauri::State<'_, crate::storage::LocalStorage>,
+) -> Result<LanInfoDto, String> {
+    let inner = Arc::clone(&state.inner);
+    let (info, stopped) = tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
+        let stopped = {
+            let mut guard = inner
+                .running
+                .lock()
+                .map_err(|_| "Estado LAN no disponible")?;
+            if let Some(mut running) = guard.take() {
+                running.stop();
+                true
+            } else {
+                false
+            }
+        };
+        Ok((
+            snapshot_info(&inner, DEFAULT_RENDEZVOUS_PORT, false),
+            stopped,
+        ))
+    })
+    .await
+    .map_err(|e| format!("No se pudo detener el servidor LAN: {e}"))??;
     if stopped {
         storage.append_audit_best_effort("lan_server_stop", None, "Servidor LAN detenido");
     }
-    Ok(snapshot_info(&state, DEFAULT_RENDEZVOUS_PORT))
+    Ok(info)
 }
 
 #[cfg(windows)]
 #[tauri::command]
-pub fn allow_lan_firewall(
-    state: tauri::State<LanState>,
-    storage: tauri::State<crate::storage::LocalStorage>,
+pub async fn allow_lan_firewall(
+    state: tauri::State<'_, LanState>,
+    storage: tauri::State<'_, crate::storage::LocalStorage>,
     port: Option<u16>,
 ) -> Result<LanInfoDto, String> {
     let port = validate_port(port.unwrap_or(DEFAULT_RENDEZVOUS_PORT))?;
-    let viewer_exe = crate::local_viewer::sibling_viewer_exe()?;
-    let script = build_firewall_script(port, &viewer_exe)?;
-    let encoded = encode_utf16le_base64(&script);
-    let wrapper = format!(
-        "try {{ $p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -PassThru -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand','{encoded}'); exit $p.ExitCode }} catch {{ exit 1223 }}"
-    );
-    let mut cmd = Command::new("powershell.exe");
-    cmd.args(["-NoProfile", "-NonInteractive", "-Command", &wrapper]);
-    crate::local_viewer::hide_console(&mut cmd);
-    let status = cmd
-        .status()
-        .map_err(|e| format!("No se pudo abrir la solicitud de Firewall: {e}"))?;
-    if !status.success() {
-        return Err(if status.code() == Some(1223) {
-            "Permiso UAC cancelado. Puedes ejecutar el comando manualmente si prefieres.".into()
-        } else {
-            "Windows no pudo crear las reglas de Firewall para red local.".into()
-        });
-    }
+    let inner = Arc::clone(&state.inner);
+    let info = tauri::async_runtime::spawn_blocking(move || -> Result<LanInfoDto, String> {
+        let viewer_exe = crate::local_viewer::sibling_viewer_exe()?;
+        let script = build_firewall_script(port, &viewer_exe)?;
+        let encoded = encode_utf16le_base64(&script);
+        let wrapper = format!(
+            "try {{ $p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -PassThru -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand','{encoded}'); exit $p.ExitCode }} catch {{ exit 1223 }}"
+        );
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", &wrapper]);
+        crate::local_viewer::hide_console(&mut cmd);
+        let status = cmd
+            .status()
+            .map_err(|e| format!("No se pudo abrir la solicitud de Firewall: {e}"))?;
+        if !status.success() {
+            return Err(if status.code() == Some(1223) {
+                "Permiso UAC cancelado. Puedes ejecutar el comando manualmente si prefieres."
+                    .into()
+            } else {
+                "Windows no pudo crear las reglas de Firewall para red local.".into()
+            });
+        }
+        invalidate_probe_cache(&inner);
+        Ok(snapshot_info(&inner, port, true))
+    })
+    .await
+    .map_err(|e| format!("No se pudo configurar el Firewall: {e}"))??;
     storage.append_audit_best_effort(
         "lan_firewall_allow",
         None,
         &format!("Reglas LocalSubnet configuradas (TCP {port}, UDP {DISCOVERY_PORT}, viewer)"),
     );
-    Ok(snapshot_info(&state, port))
+    Ok(info)
 }
 
 #[cfg(not(windows))]
 #[tauri::command]
-pub fn allow_lan_firewall(
-    _state: tauri::State<LanState>,
-    _storage: tauri::State<crate::storage::LocalStorage>,
+pub async fn allow_lan_firewall(
+    _state: tauri::State<'_, LanState>,
+    _storage: tauri::State<'_, crate::storage::LocalStorage>,
     _port: Option<u16>,
 ) -> Result<LanInfoDto, String> {
     Err("La configuración automática de Firewall solo está disponible en Windows.".into())
@@ -782,5 +900,33 @@ mod tests {
         assert!(script.contains("-LocalPort 21116"));
         assert!(script.contains("-LocalPort 21117"));
         assert!(build_firewall_script(443, std::path::Path::new("viewer.exe")).is_err());
+    }
+
+    #[test]
+    fn urls_helper_and_probe_cache_work_without_spawning_powershell() {
+        let state = LanState::new(std::env::temp_dir().join("codedesk-lan-cache-test.sqlite"));
+        assert!(!current_urls(&state.inner).running);
+        assert!(current_urls(&state.inner).url.is_none());
+        let seeded = vec![LanAdapterDto {
+            alias: "Ethernet".into(),
+            description: "Test NIC".into(),
+            kind: "ethernet".into(),
+            ip: "192.168.1.212".into(),
+            profile: "public".into(),
+            has_gateway: true,
+        }];
+        {
+            let mut cache = state.inner.probe_cache.lock().unwrap();
+            *cache = Some(ProbeCache {
+                fetched_at: Instant::now(),
+                adapters: seeded.clone(),
+                firewall_ready: true,
+            });
+        }
+        let (adapters, fw) = cached_probe(&state.inner, false);
+        assert_eq!(adapters, seeded);
+        assert!(fw);
+        invalidate_probe_cache(&state.inner);
+        assert!(state.inner.probe_cache.lock().unwrap().is_none());
     }
 }

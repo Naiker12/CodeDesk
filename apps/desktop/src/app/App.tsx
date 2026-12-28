@@ -274,7 +274,7 @@ export default function App() {
     }
     setBusy(true);
     try {
-      const lan = await lanClient.getInfo().catch(() => null);
+      const lan = await lanClient.getUrls().catch(() => null);
       const effectiveUrl =
         lan?.running && lan.localHostUrl && (!server || server === lan.url || rendezvousUrl === lan.url)
           ? lan.localHostUrl
@@ -947,8 +947,9 @@ export default function App() {
       <Dialog
         open={lanOpen}
         onOpenChange={setLanOpen}
+        className="lan-dialog"
         title="Conectar celular / Red local."
-        description="PC por cable Ethernet ↔ celular por Wi-Fi, Firewall local, QR y respaldo para otras redes."
+        description="Configura la red local, el Firewall y el código QR para vincular tu teléfono."
       >
         <LanPanel
           notify={setNotice}

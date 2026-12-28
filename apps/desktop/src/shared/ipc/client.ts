@@ -108,13 +108,23 @@ export interface LanInfoDto {
   platformSupportsFirewall: boolean;
 }
 
+export interface LanUrlsDto {
+  running: boolean;
+  url: string | null;
+  localHostUrl: string | null;
+}
+
 export const lanClient = {
   isAvailable(): boolean {
     return isTauri();
   },
-  async getInfo(): Promise<LanInfoDto | null> {
+  async getUrls(): Promise<LanUrlsDto | null> {
     if (!isTauri()) return null;
-    return invoke<LanInfoDto>('get_lan_info');
+    return invoke<LanUrlsDto>('get_lan_urls');
+  },
+  async getInfo(refresh = false): Promise<LanInfoDto | null> {
+    if (!isTauri()) return null;
+    return invoke<LanInfoDto>('get_lan_info', { refresh });
   },
   async start(params: {
     bindIp: string;

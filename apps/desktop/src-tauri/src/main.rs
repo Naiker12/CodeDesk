@@ -51,6 +51,7 @@ fn main() {
             local_viewer::notify_windows,
             local_viewer::stop_p2p_processes,
             local_viewer::stop_all_for_update,
+            lan_bridge::get_lan_urls,
             lan_bridge::get_lan_info,
             lan_bridge::start_lan_server,
             lan_bridge::stop_lan_server,
