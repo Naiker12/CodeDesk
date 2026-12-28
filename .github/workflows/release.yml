@@ -42,7 +42,7 @@ jobs:
       - name: Package Windows artifacts
         shell: pwsh
         run: |
-          $tag = if ("${{ github.ref_name }}".StartsWith("v")) { "${{ github.ref_name }}" } else { "v0.2.1" }
+          $tag = if ("${{ github.ref_name }}".StartsWith("v")) { "${{ github.ref_name }}" } else { "v0.2.2" }
           New-Item -ItemType Directory -Force -Path release-assets/portable | Out-Null
           Copy-Item target/release/codedesk-desktop.exe release-assets/portable/codedesk-desktop.exe
           Copy-Item target/release/codedesk-viewer.exe release-assets/portable/codedesk-viewer.exe
@@ -74,7 +74,7 @@ jobs:
       - name: Package Linux x86_64 rendezvous server
         run: |
           TAG="${{ github.ref_name }}"
-          case "$TAG" in v*) ;; *) TAG="v0.2.1" ;; esac
+          case "$TAG" in v*) ;; *) TAG="v0.2.2" ;; esac
           mkdir -p release-assets/pkg
           cp target/release/codedesk-rendezvous LICENSE NOTICE release-assets/pkg/
           tar -czf "release-assets/codedesk-rendezvous-${TAG}-x86_64-unknown-linux-gnu.tar.gz" -C release-assets/pkg .
@@ -94,7 +94,7 @@ jobs:
       - name: Package macOS arm64 rendezvous server
         run: |
           TAG="${{ github.ref_name }}"
-          case "$TAG" in v*) ;; *) TAG="v0.2.1" ;; esac
+          case "$TAG" in v*) ;; *) TAG="v0.2.2" ;; esac
           mkdir -p release-assets/pkg
           cp target/release/codedesk-rendezvous LICENSE NOTICE release-assets/pkg/
           tar -czf "release-assets/codedesk-rendezvous-${TAG}-aarch64-apple-darwin.tar.gz" -C release-assets/pkg .
