@@ -450,7 +450,7 @@ export default function App() {
                   Detener sesión P2P
                 </Button>
               ) : (
-                <span className="version-chip">v0.2.2</span>
+                <span className="version-chip">v0.2.3</span>
               )}
             </div>
 
@@ -761,7 +761,7 @@ export default function App() {
           <ShieldCheck size={12} />
           Permisos bajo tu control
           <span className="statusbar-divider" />
-          CodeDesk 0.2.2
+          CodeDesk 0.2.3
         </span>
       </div>
 
