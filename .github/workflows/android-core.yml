@@ -49,6 +49,7 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           cmdline-tools-version: '13114758'
+          packages: platform-tools
       - name: Install pinned NDK and cargo-ndk
         run: |
           sdkmanager "ndk;$NDK_VERSION" "platforms;android-36" "build-tools;36.0.0"
