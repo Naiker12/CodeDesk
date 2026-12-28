@@ -1,10 +1,10 @@
 {
-  "idle_seconds": 5.003,
+  "idle_seconds": 5.006,
   "ten_minute_wait_verified": false,
   "registration_acknowledgements": 1,
   "wrong_otp_keeps_host_alive": true,
   "immediate_restart_same_id": true,
-  "restart_seconds": 0.478,
+  "restart_seconds": 0.12,
   "correct_otp_authenticates": true,
   "synthetic_video_verified": true,
   "correct_otp_without_consent_denied": true,

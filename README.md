@@ -252,6 +252,8 @@ Estado verificado en el último corte local: **79 pruebas Rust** (77 por defecto
 
 ## Documentación adicional
 
+- [docs/android-phase-0.md](docs/android-phase-0.md) — Núcleo móvil Rust + UniFFI y compilación Android arm64 en CI (fase 0, sin APK todavía).
+- [docs/android-phase-1.md](docs/android-phase-1.md) — App Android: conectar al PC, esperar consentimiento, cancelar y desconectar; APK de pruebas y guía LAN.
 - [docs/protocol.md](docs/protocol.md) — Especificación del protocolo binario `codedesk/5`.
 - [docs/hardware-h264.md](docs/hardware-h264.md) — Aceleración D3D11 / Media Foundation / DXVA.
 - [docs/p2p-iroh.md](docs/p2p-iroh.md) — Red P2P `iroh`, SPAKE2 y pruebas loopback.

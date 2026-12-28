@@ -1,28 +1,28 @@
 {
   "source": "iroh-remote-host",
   "adapter": "Intel(R) UHD Graphics 630 (D3D11)",
-  "elapsed_seconds": 4.3177112,
-  "gpu_initialization_seconds": 0.1594326,
-  "capture_active_seconds": 4.070756,
-  "frames_received": 96,
+  "elapsed_seconds": 4.1896595,
+  "gpu_initialization_seconds": 0.0898394,
+  "capture_active_seconds": 4.0586695,
+  "frames_received": 94,
   "pending_frames_overwritten": 0,
-  "frames_submitted": 72,
+  "frames_submitted": 85,
   "frame_width": 1920,
   "frame_height": 1080,
-  "fps_submitted_mean": 17.68713231645424,
+  "fps_submitted_mean": 20.94282375049262,
   "fps_submitted_window_last": 28.0,
-  "fps_received_mean": 23.582843088605653,
-  "fps_decoded_mean": 23.582843088605653,
+  "fps_received_mean": 23.160299206427133,
+  "fps_decoded_mean": 23.160299206427133,
   "frame_interval": {
-    "samples": 71,
-    "mean_ms": 33.03457183098592,
-    "p50_ms": 32.605799999999995,
-    "p95_ms": 55.2953,
-    "max_ms": 100.02510000000001
+    "samples": 84,
+    "mean_ms": 32.60017738095238,
+    "p50_ms": 33.187099999999994,
+    "p95_ms": 36.7023,
+    "max_ms": 37.6007
   },
-  "mean_callback_to_submit_ms": 12.780344444444449,
-  "max_callback_to_submit_ms": 656.5892,
-  "first_frame_after_start_ms": 1625.8185,
+  "mean_callback_to_submit_ms": 4.801630588235293,
+  "max_callback_to_submit_ms": 222.9957,
+  "first_frame_after_start_ms": 1234.2338,
   "gpu_pattern_verified": true,
   "measurement_note": "Remote latency: control_rtt measures viewer->host->viewer echo over the QUIC control stream; quic_rtt comes from iroh PathStats; input_to_present measures viewer sending WireInput::LatencyProbe on the real input stream until the tagged video frame finishes Present() (zero inter-PC clock skew). With --test-pattern --measure-latency, the top-left cyan/magenta marker verifies pixels end-to-end. Present() submission is NOT optical photodiode input-to-photon latency. Frames and IP addresses are never saved.",
   "error": null,
@@ -31,18 +31,18 @@
   "requested_bitrate_kbps": 8000,
   "gpu_upload_bytes": 0,
   "gpu_upload_cpu_time": {
-    "samples": 75,
-    "mean_ms": 0.01267733333333333,
-    "p50_ms": 0.0017000000000000001,
-    "p95_ms": 0.0055,
-    "max_ms": 0.6238
+    "samples": 85,
+    "mean_ms": 0.01223529411764704,
+    "p50_ms": 0.0012,
+    "p95_ms": 0.0017000000000000001,
+    "max_ms": 0.9433
   },
   "callback_to_submit": {
-    "samples": 72,
-    "mean_ms": 12.780344444444449,
-    "p50_ms": 2.6975,
-    "p95_ms": 8.553099999999999,
-    "max_ms": 656.5892
+    "samples": 85,
+    "mean_ms": 4.801630588235293,
+    "p50_ms": 1.9061,
+    "p95_ms": 2.6195,
+    "max_ms": 222.9957
   },
   "path": {
     "path_kind": "direct",
@@ -50,10 +50,10 @@
     "has_relay_path": false,
     "open_paths": 1,
     "path_transitions": 0,
-    "quic_rtt_ms": 4.435448,
+    "quic_rtt_ms": 5.379079999999999,
     "cwnd_bytes": 12000,
     "bandwidth_estimate_bps": null,
-    "sent_packets": 399,
+    "sent_packets": 329,
     "lost_packets": 0,
     "packet_loss_ratio": 0.0,
     "congestion_events": 0,
@@ -64,12 +64,12 @@
     "frames_dropped_backpressure": 0,
     "keyframes_sent": 0,
     "bytes_sent": 0,
-    "frames_received": 96,
+    "frames_received": 94,
     "keyframes_received": 2,
-    "bytes_received": 2203314,
+    "bytes_received": 2136584,
     "keyframe_requests_sent": 0,
     "keyframe_requests_received": 0,
-    "input_events_sent": 13,
+    "input_events_sent": 0,
     "input_events_received": 0,
     "input_probes_sent": 0,
     "input_probes_received": 0,
@@ -85,24 +85,24 @@
   "latency": {
     "control_rtt": {
       "samples": 4,
-      "mean_ms": 43.566475000000004,
-      "p50_ms": 22.837699999999998,
-      "p95_ms": 80.6326,
-      "max_ms": 80.6326
+      "mean_ms": 32.020775,
+      "p50_ms": 31.8537,
+      "p95_ms": 58.871399999999994,
+      "max_ms": 58.871399999999994
     },
     "host_control_processing": {
       "samples": 4,
-      "mean_ms": 0.006999999999999999,
-      "p50_ms": 0.006,
-      "p95_ms": 0.009,
-      "max_ms": 0.009
+      "mean_ms": 0.005750000000000001,
+      "p50_ms": 0.005,
+      "p95_ms": 0.008,
+      "max_ms": 0.008
     },
     "quic_rtt": {
-      "samples": 8,
-      "mean_ms": 4.1862657500000005,
-      "p50_ms": 4.435448,
-      "p95_ms": 5.0238510000000005,
-      "max_ms": 5.0238510000000005
+      "samples": 9,
+      "mean_ms": 4.861872222222222,
+      "p50_ms": 5.379079999999999,
+      "p95_ms": 6.708043,
+      "max_ms": 6.708043
     },
     "input_to_recv": {
       "samples": 0,
@@ -134,18 +134,18 @@
       "decoder_backend": "Media Foundation DXVA D3D11: Microsoft H264 Video Decoder MFT",
       "zero_copy_gpu": true,
       "cpu_frame_copies": 0,
-      "compressed_packet_bytes_copied": 2200050,
-      "source_frames_received": 96,
+      "compressed_packet_bytes_copied": 2133388,
+      "source_frames_received": 94,
       "source_frames_overwritten": 0,
-      "decoded_frames_overwritten": 19,
-      "frames_processed": 96,
-      "encoded_packets": 96,
+      "decoded_frames_overwritten": 7,
+      "frames_processed": 94,
+      "encoded_packets": 94,
       "keyframes": 2,
       "encoder_skipped_frames": 0,
-      "decoded_frames": 96,
-      "encoded_bytes": 2200050,
-      "raw_rgba_bytes_encoded": 796262400,
-      "compression_ratio": 361.9292288811618,
+      "decoded_frames": 94,
+      "encoded_bytes": 2133388,
+      "raw_rgba_bytes_encoded": 779673600,
+      "compression_ratio": 365.4626350199776,
       "readback": {
         "samples": 0,
         "mean_ms": null,
@@ -182,11 +182,11 @@
         "max_ms": null
       },
       "decode_and_pack": {
-        "samples": 96,
-        "mean_ms": 2.9338937500000006,
-        "p50_ms": 1.2451,
-        "p95_ms": 5.9287,
-        "max_ms": 94.6214
+        "samples": 94,
+        "mean_ms": 1.9387340425531914,
+        "p50_ms": 1.0036,
+        "p95_ms": 2.3876,
+        "max_ms": 66.7658
       }
     }
   ]
