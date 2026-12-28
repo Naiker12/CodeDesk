@@ -3,8 +3,8 @@
 
 //! CodeDesk privileged helper (`codedesk-agent`).
 //! Sprint 5 implementation: fail-closed policy, DPAPI unattended vault (PBKDF2 + TOTP anti-replay),
-//! bounded JSONL audit log, policy-guarded SendSAS, strict launch planner, and SDDL-restricted
-//! Named Pipe server. Never auto-installs a Windows service or disables UAC.
+//! bounded JSONL audit log, policy-guarded SendSAS, supervised elevated host, SCM integration
+//! and cancelable SDDL-restricted Named Pipe. Never auto-installs a service or disables UAC.
 
 use codedesk_agent::{
     audit::AuditLog,
@@ -32,6 +32,7 @@ const HELP: &str = concat!(
     "    --machine-scope                 Cifra con DPAPI de máquina (solo si lo usará LocalSystem)\n",
     "  --revoke-unattended               Elimina la bóveda DPAPI y apaga unattended_enabled\n",
     "  --run-pipe                        Ejecuta el servidor Named Pipe (ACL SY+BA, sin red)\n",
+    "  --run-service                     Ejecuta mediante el SCM Windows (no instala el servicio)\n",
     "  --print-service-spec              Imprime comandos manuales sc.exe (NO instala nada)\n",
     "  --help                            Muestra esta ayuda\n"
 );
@@ -95,6 +96,7 @@ fn run() -> Result<(), String> {
             | "--enroll-unattended"
             | "--revoke-unattended"
             | "--run-pipe"
+            | "--run-service"
             | "--print-service-spec" => {
                 if action.is_some() {
                     return Err("Indica una sola acción por invocación".into());
@@ -249,9 +251,18 @@ fn run() -> Result<(), String> {
         }
         "--run-pipe" => {
             let policy = AgentPolicy::load_or_default(&policy_path)?;
-            let mut server = AgentServer::new(policy, audit, sibling_viewer_exe());
+            let mut server =
+                AgentServer::new(policy, audit, sibling_viewer_exe()).with_state_dir(state_dir);
             let stop = Arc::new(AtomicBool::new(false));
+            #[cfg(windows)]
+            codedesk_agent::windows_service::install_console_stop(stop.clone())?;
             run_pipe_server(&mut server, stop)?;
+        }
+        "--run-service" => {
+            #[cfg(windows)]
+            codedesk_agent::windows_service::run(state_dir, sibling_viewer_exe())?;
+            #[cfg(not(windows))]
+            return Err("El servicio requiere Windows".into());
         }
         _ => unreachable!(),
     }

@@ -137,6 +137,15 @@
   font-size: 13px;
   color: var(--muted);
 }
+.reception-error-box {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  margin-top: 2px;
+}
+.reception-error-box .field-error {
+  margin-top: 0;
+}
 .reception-control[data-phase='waiting'] .reception-status,
 .reception-control[data-phase='connected'] .reception-status {
   color: var(--green);

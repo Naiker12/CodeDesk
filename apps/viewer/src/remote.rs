@@ -281,6 +281,13 @@ fn local_peer_info(options: &Options) -> codedesk_infra_net::WirePeerInfo {
 }
 
 pub fn run_host(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
+    let agent_session =
+        crate::agent_session::AgentSession::start(options.agent_session_file.as_ref())?;
+    if options.allow_files && !options.receive_dir.as_ref().is_some_and(|dir| dir.is_dir()) {
+        return Err(
+            "Selecciona una carpeta de destino válida antes de permitir recibir archivos".into(),
+        );
+    }
     let started = Instant::now();
     let codecs = wire_codecs_for_mode(options.codec)?;
     let otp = resolve_host_otp(options)?;
@@ -377,6 +384,9 @@ pub fn run_host(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
             session
                 .accept(info.granted_perms)
                 .map_err(|e| e.to_string())?;
+            if let Some(supervisor) = &agent_session {
+                supervisor.authenticated(&local_id, &info.peer_id, info.granted_perms);
+            }
 
             if info.granted_perms.files {
                 if let Some(dir) = &options.receive_dir {
@@ -812,6 +822,9 @@ pub fn run_host(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
                 && !cancelled.load(Ordering::Acquire)
                 && reconnect_grace_secs > 0
                 && max_duration.is_none_or(|d| stream_started.elapsed() < d);
+            if let Some(supervisor) = &agent_session {
+                supervisor.clear();
+            }
             if allow_reconnect {
                 guard.set_reconnecting(&info.peer_id, reconnect_grace_secs);
                 host.prepare_for_reconnect();
@@ -859,6 +872,9 @@ pub fn run_host(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
     report.net = host.stats();
     report.input_probes_received = report.net.input_probes_received;
     host.close();
+    if let Some(supervisor) = &agent_session {
+        supervisor.clear();
+    }
     crate::host_presence::event(serde_json::json!({"event": "stopped"}));
     drop(rendezvous_reg);
     report.elapsed_seconds = started.elapsed().as_secs_f64();
@@ -1068,6 +1084,7 @@ fn spawn_viewer_file_send(
         Ok(h) => h,
         Err(e) => {
             eprintln!("CODEDESK_FILE_ERROR={e}");
+            emit_file_event("error", 0, 0, Some(&e));
             return None;
         }
     };
@@ -1077,8 +1094,20 @@ fn spawn_viewer_file_send(
         .unwrap_or(1);
     thread::Builder::new()
         .name("codedesk-file-sender".into())
-        .spawn(move || match sender.send_file(transfer_id, &path) {
+        .spawn(move || {
+            emit_file_event("awaiting-receiver", 0, 0, None);
+            let mut last_progress = Instant::now();
+            let result = sender.send_file_with_progress(transfer_id, &path, |phase, bytes, total| {
+                // Bound IPC volume even on fast local networks.
+                if phase != "transferring" || bytes == 0 || bytes == total
+                    || last_progress.elapsed() >= Duration::from_millis(200) {
+                    emit_file_event(phase, bytes, total, None);
+                    last_progress = Instant::now();
+                }
+            });
+            match result {
             Ok(summary) => {
+                emit_file_event("completed", summary.total_bytes, summary.total_bytes, None);
                 println!(
                     "CODEDESK_FILE_SENT={{\"transfer_id\":{},\"total_bytes\":{},\"resumed_from\":{},\"bytes_transferred\":{}}}",
                     summary.transfer_id,
@@ -1088,10 +1117,23 @@ fn spawn_viewer_file_send(
                 );
             }
             Err(err) => {
+                emit_file_event("error", 0, 0, Some(&err));
                 eprintln!("CODEDESK_FILE_ERROR={err}");
             }
+            }
         })
+        .map_err(|_| emit_file_event("error", 0, 0, Some("No se pudo iniciar el envío")))
         .ok()
+}
+
+fn emit_file_event(phase: &str, bytes: u64, total: u64, error: Option<&str>) {
+    eprintln!(
+        "CODEDESK_FILE_EVENT={}",
+        serde_json::json!({
+            "phase": phase, "bytes": bytes, "total": total,
+            "error": error.map(|s| s.chars().filter(|c| !c.is_control()).take(240).collect::<String>())
+        })
+    );
 }
 
 #[derive(Default, Clone)]

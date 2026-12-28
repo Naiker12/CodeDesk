@@ -69,6 +69,10 @@ export default function LocalPreview() {
   }, [p2pOpen]);
 
   async function startHost() {
+    if (allowFiles && !receiveDir.trim()) {
+      setP2pStatus('Selecciona una carpeta de destino antes de permitir recibir archivos.');
+      return;
+    }
     if (!p2pClient.isAvailable()) {
       setP2pStatus(requireDesktopMessage());
       return;
@@ -280,11 +284,14 @@ export default function LocalPreview() {
               {allowFiles && (
                 <label>
                   Carpeta destino para archivos
+                  {!receiveDir.trim() && <span role="status">Selecciona una carpeta para habilitar el inicio del host.</span>}
                   <div className="p2p-inline">
                     <input
                       value={receiveDir}
                       onChange={e => setReceiveDir(e.target.value)}
                       placeholder="D:\Recibidos"
+                      required
+                      aria-invalid={!receiveDir.trim()}
                     />
                     {p2pClient.isAvailable() && (
                       <Button
@@ -415,7 +422,7 @@ export default function LocalPreview() {
               Detener
             </Button>
             {p2pTab === 'host' ? (
-              <Button onClick={() => void startHost()} disabled={busy || pending || p2pRunning}>
+              <Button onClick={() => void startHost()} disabled={busy || pending || p2pRunning || (allowFiles && !receiveDir.trim())}>
                 Iniciar host
               </Button>
             ) : (

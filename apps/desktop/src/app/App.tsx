@@ -514,7 +514,30 @@ export default function App() {
                       {p2pPending ? 'Actualizando recepción…' : receptionLabel(p2pStatus)}
                     </span>
                     <span className="id-caption">Inicio comparte solo pantalla del monitor 1. Más permisos en «Configurar P2P».</span>
-                    {p2pStatus.lastError && <p className="field-error" role="alert">{p2pStatus.lastError}</p>}
+                    {p2pStatus.lastError && (() => {
+                      const isRendezvousError =
+                        /rendezvous|21116|\/v2\/challenge|error sending request/i.test(
+                          p2pStatus.lastError,
+                        );
+                      const displayError = /error sending request/i.test(p2pStatus.lastError)
+                        ? `No se pudo conectar al servidor rendezvous (${rendezvousUrl}). Verifica que esté encendido o configúralo en Ajustes → Servidor propio.`
+                        : p2pStatus.lastError;
+                      return (
+                        <div className="reception-error-box" role="alert">
+                          <p className="field-error">{displayError}</p>
+                          {isRendezvousError && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => setPage('Ajustes')}
+                            >
+                              Configurar servidor
+                            </Button>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
 

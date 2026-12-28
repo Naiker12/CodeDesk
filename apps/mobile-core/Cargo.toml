@@ -1,0 +1,34 @@
+[package]
+name = "codedesk-mobile-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "codedesk_mobile_core"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# Host-only binding generator; keep its dependencies out of the Android library.
+bindgen = ["uniffi/cli"]
+
+[[bin]]
+name = "codedesk-uniffi-bindgen"
+path = "src/bin/bindgen.rs"
+required-features = ["bindgen"]
+
+[dependencies]
+codedesk-domain = { path = "../../crates/domain" }
+codedesk-infra-crypto = { path = "../../crates/infra-crypto" }
+codedesk-infra-net = { path = "../../crates/infra-net" }
+codedesk-protocol = { path = "../../crates/protocol" }
+thiserror = "2"
+uniffi = "=0.33.0"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "=0.22.5"
+rustls-platform-verifier = "=0.7.1"
+
+[dev-dependencies]
+serde_json = "1"

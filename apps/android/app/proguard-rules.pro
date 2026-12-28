@@ -1,0 +1,3 @@
+-keep, includedescriptorclasses class org.rustls.platformverifier.** { *; }
+-keep class com.sun.jna.** { *; }
+-keepclassmembers class * extends com.sun.jna.Structure { <fields>; }

@@ -18,6 +18,14 @@ export interface PeerPermissionsDto {
   audio: boolean;
 }
 
+export interface TransferStatusDto {
+  fileName?: string | null;
+  phase: 'connecting' | 'awaiting-receiver' | 'transferring' | 'verifying' | 'completed' | 'error' | 'cancelled';
+  bytes: number;
+  total: number;
+  error: string | null;
+}
+
 export interface P2pStatusDto {
   running: boolean;
   exitCode: number | null;
@@ -33,6 +41,7 @@ export interface P2pStatusDto {
   peerName?: string | null;
   peerOs?: string | null;
   peerDeviceId?: string | null;
+  transfer?: TransferStatusDto | null;
 }
 
 export interface HostParams {

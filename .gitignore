@@ -14,3 +14,7 @@ playwright-report/
 dist-release/
 apps/desktop/src-tauri/binaries/
 apps/landing/mockups-source/
+apps/android/.gradle/
+apps/android/.kotlin/
+apps/android/**/build/
+apps/android/local.properties

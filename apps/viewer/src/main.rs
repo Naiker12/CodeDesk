@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Windows screen -> zero-copy D3D11 (or bounded CPU handoff) -> native GPU texture. Never enters a webview.
+mod agent_session;
 #[cfg(windows)]
 mod d3d11_renderer;
 #[cfg(windows)]

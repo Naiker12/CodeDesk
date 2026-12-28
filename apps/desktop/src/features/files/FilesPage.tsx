@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { PageTitle } from '../../app/components';
 import { p2pClient } from '../../shared/ipc/client';
+import { connectP2pPeer, stopP2pSession, useP2pSession } from '../../shared/lib/p2p-session';
 import { useStore, validateRemoteId, type Device } from '../../shared/lib/store';
 import { Button } from '../../shared/ui/button';
 import { DeleteDialog } from '../../shared/ui/delete-dialog';
@@ -59,6 +60,9 @@ export default function FilesPage({
   notify: (message: string) => void;
 }) {
   const { localId, devices, server } = useStore();
+  const nativeStatus = useP2pSession(s => s.status);
+  const pending = useP2pSession(s => s.pending);
+  const transfer = nativeStatus.role === 'viewer' ? nativeStatus.transfer : null;
   const [targetId, setTargetId] = useState<string>(() => devices[0]?.id ?? '');
   const [remoteOtp, setRemoteOtp] = useState('');
   const [rendezvousUrl, setRendezvousUrl] = useState(server || 'http://127.0.0.1:21116');
@@ -67,7 +71,6 @@ export default function FilesPage({
   const [relay, setRelay] = useState(false);
   const [busy, setBusy] = useState(false);
   const [sendStatus, setSendStatus] = useState('');
-  const [sendOutcome, setSendOutcome] = useState<'none' | 'sent' | 'error'>('none');
   const [staged, setStaged] = useState<StagedFile[]>([]);
   const [pendingRemove, setPendingRemove] = useState<StagedFile | null>(null);
   const [search, setSearch] = useState('');
@@ -111,54 +114,62 @@ export default function FilesPage({
 
   const isFormReady =
     effectiveRemoteId.length === 9 && remoteOtp.trim().length >= 6 && Boolean(sendPath.trim());
-  const transferState: 'idle' | 'ready' | 'sending' | 'sent' | 'error' = busy
+  const activeTransfer = Boolean(transfer && !['completed', 'error', 'cancelled'].includes(transfer.phase));
+  const transferState = busy || activeTransfer
     ? 'sending'
-    : sendOutcome === 'error'
+    : transfer?.phase === 'error' || Boolean(sendStatus)
       ? 'error'
-      : sendOutcome === 'sent'
+      : transfer?.phase === 'completed'
         ? 'sent'
+        : transfer?.phase === 'cancelled'
+          ? 'cancelled'
         : isFormReady
           ? 'ready'
           : 'idle';
-  const railLabel =
-    transferState === 'sending'
-      ? 'Enviando…'
-      : transferState === 'sent'
-        ? 'Enviado'
-        : transferState === 'error'
-          ? 'Error'
-          : 'P2P';
+  const railLabel = nativeStatus.phase === 'unavailable' && activeTransfer ? 'Estado no disponible'
+    : transfer?.phase === 'connecting' || busy ? 'Conectando…'
+    : transfer?.phase === 'awaiting-receiver' ? 'Esperando receptor…'
+    : transfer?.phase === 'transferring' ? 'Enviando…'
+    : transfer?.phase === 'verifying' ? 'Verificando…'
+    : transferState === 'sent' ? 'Enviado'
+    : transferState === 'cancelled' ? 'Cancelado'
+    : transferState === 'error' ? 'Error' : 'P2P';
+  const transferMessage = sendStatus || (nativeStatus.phase === 'unavailable' && activeTransfer
+    ? 'No se pudo consultar el estado de la transferencia. Reintentando…'
+    : transfer?.phase === 'error'
+    ? transfer.error || 'No se pudo completar la transferencia.'
+    : transfer?.phase === 'completed' ? 'Archivo recibido y verificado por el equipo destino.'
+    : transfer?.phase === 'connecting' ? 'Conectando con el equipo remoto y esperando su autorización…'
+    : transfer?.phase === 'awaiting-receiver' ? 'Conexión autorizada. Esperando que el receptor acepte el archivo…'
+    : transfer?.phase === 'transferring' ? `${formatBytes(transfer.bytes)} de ${formatBytes(transfer.total)} enviados. Pendiente de verificación del receptor.`
+    : transfer?.phase === 'verifying' ? 'Datos enviados. Esperando la verificación de integridad del receptor…'
+    : transfer?.phase === 'cancelled' ? 'Transferencia cancelada. No se confirmó la recepción completa.' : '');
 
   async function sendRealFile() {
     setSendStatus('');
-    setSendOutcome('none');
     const idErr = validateRemoteId(effectiveRemoteId, localId);
     if (idErr) {
       setSendStatus(idErr);
-      setSendOutcome('error');
       return;
     }
     const cleanPath = sendPath.trim();
     if (!cleanPath) {
       setSendStatus('Indica la ruta completa del archivo en este equipo.');
-      setSendOutcome('error');
       return;
     }
     const baseName = cleanPath.split(/[\\/]/).pop() ?? '';
     const nameErr = validateFileName(baseName);
     if (nameErr) {
       setSendStatus(nameErr);
-      setSendOutcome('error');
       return;
     }
     if (!p2pClient.isAvailable()) {
       setSendStatus('El envío P2P real requiere la app de escritorio (npm run desktop).');
-      setSendOutcome('error');
       return;
     }
     setBusy(true);
     try {
-      await p2pClient.connectPeer({
+      await connectP2pPeer({
         codec: 'h264-hw',
         remoteId: effectiveRemoteId,
         rendezvousUrl,
@@ -169,12 +180,9 @@ export default function FilesPage({
         sendFile: cleanPath,
         relay,
       });
-      setSendStatus(`Envío P2P iniciado hacia ${peerLabel} (${baseName}). Verificación BLAKE3 activa.`);
-      setSendOutcome('sent');
       notify('Transferencia P2P iniciada');
     } catch (err) {
       setSendStatus(String(err));
-      setSendOutcome('error');
     } finally {
       setBusy(false);
     }
@@ -326,13 +334,7 @@ export default function FilesPage({
           className="files-rail"
           data-state={transferState}
           aria-live="polite"
-          aria-label={
-            transferState === 'sending'
-              ? 'Enviando archivo por P2P'
-              : transferState === 'sent'
-                ? 'Envío P2P iniciado'
-                : undefined
-          }
+          aria-label={railLabel}
         >
           <span className="files-rail-track files-rail-track-start" aria-hidden="true" />
           <span className="files-rail-node" aria-hidden="true">
@@ -368,7 +370,7 @@ export default function FilesPage({
                 value={targetId}
                 onChange={e => {
                   setTargetId(e.target.value.replace(/\D/g, '').slice(0, 9));
-                  setSendOutcome('none');
+                  setSendStatus('');
                 }}
                 placeholder="000000000"
                 inputMode="numeric"
@@ -381,7 +383,7 @@ export default function FilesPage({
                 onChange={e => {
                   setUrlDirty(true);
                   setRendezvousUrl(e.target.value);
-                  setSendOutcome('none');
+                  setSendStatus('');
                 }}
                 placeholder="https://codedesk.tu-dominio.com"
               />
@@ -392,7 +394,7 @@ export default function FilesPage({
                 value={remoteOtp}
                 onChange={e => {
                   setRemoteOtp(e.target.value);
-                  setSendOutcome('none');
+                  setSendStatus('');
                 }}
                 placeholder="Introduce la OTP"
                 maxLength={64}
@@ -405,7 +407,7 @@ export default function FilesPage({
                   value={sendPath}
                   onChange={e => {
                     setSendPath(e.target.value);
-                    setSendOutcome('none');
+                    setSendStatus('');
                   }}
                   placeholder="D:\Documentos\archivo.pdf"
                 />
@@ -421,12 +423,11 @@ export default function FilesPage({
                         .then(picked => {
                           if (picked) {
                             setSendPath(picked);
-                            setSendOutcome('none');
+                            setSendStatus('');
                           }
                         })
                         .catch(err => {
                           setSendStatus(String(err));
-                          setSendOutcome('error');
                         });
                     }}
                   >
@@ -439,17 +440,31 @@ export default function FilesPage({
               <input type="checkbox" checked={relay} onChange={e => setRelay(e.target.checked)} />
               <span>Usar relay cifrado iroh</span>
             </label>
-            {sendStatus && (
+            {transfer?.fileName && <p>Transferencia: {transfer.fileName}</p>}
+            {transferMessage && (
               <p className="local-preview-message" role="status">
-                {sendStatus}
+                {transferMessage}
               </p>
+            )}
+            {transfer && ['transferring', 'verifying', 'completed'].includes(transfer.phase) && (
+              <progress aria-label="Bytes enviados" max={Math.max(1, transfer.total)} value={transfer.total === 0 && transfer.phase === 'completed' ? 1 : transfer.bytes} />
+            )}
+            {activeTransfer && (
+              <Button type="button" variant="outline" disabled={pending} onClick={() => {
+                void stopP2pSession().catch(error => setSendStatus(String(error)));
+              }}>Cancelar transferencia</Button>
+            )}
+            {transfer && !activeTransfer && nativeStatus.running && (
+              <Button type="button" variant="outline" disabled={pending} onClick={() => {
+                void stopP2pSession().catch(error => setSendStatus(String(error)));
+              }}>Cerrar conexión</Button>
             )}
             <Button
               type="submit"
-              disabled={busy || !isFormReady}
+              disabled={busy || pending || nativeStatus.running || !isFormReady}
             >
               <Send size={14} />
-              {busy ? 'Enviando…' : 'Enviar por P2P'}
+              {busy || activeTransfer ? railLabel : 'Enviar por P2P'}
             </Button>
           </form>
         </section>

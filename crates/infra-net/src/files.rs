@@ -57,6 +57,18 @@ pub async fn send_file_stream(
     transfer_id: u64,
     source_path: &Path,
 ) -> Result<TransferSummary, String> {
+    send_file_stream_with_progress(send, recv, transfer_id, source_path, |_, _, _| {}).await
+}
+
+/// Progress counts bytes written to QUIC, not receiver verification. Only the
+/// returned summary confirms that the receiver finalized and verified the file.
+pub async fn send_file_stream_with_progress(
+    send: &mut SendStream,
+    recv: &mut RecvStream,
+    transfer_id: u64,
+    source_path: &Path,
+    mut progress: impl FnMut(&str, u64, u64) + Send,
+) -> Result<TransferSummary, String> {
     let _ = send.set_priority(-10);
     let mut sender = FileSender::open(transfer_id, source_path)?;
     let offer = sender.offer().clone();
@@ -82,6 +94,7 @@ pub async fn send_file_stream(
         other => return Err(format!("Respuesta de archivo inesperada: {other:?}")),
     };
     sender.resume_at(resume_offset)?;
+    progress("transferring", resume_offset, offer.total_bytes);
     let mut bytes_transferred = 0u64;
     while let Some(chunk) = sender.next_chunk()? {
         bytes_transferred += chunk.data.len() as u64;
@@ -95,7 +108,13 @@ pub async fn send_file_stream(
             },
         )
         .await?;
+        progress(
+            "transferring",
+            resume_offset + bytes_transferred,
+            offer.total_bytes,
+        );
     }
+    progress("verifying", offer.total_bytes, offer.total_bytes);
     match read_file_msg(recv, "Complete").await? {
         WireFileMessage::Complete {
             transfer_id: id,
@@ -317,9 +336,31 @@ mod tests {
 
         let conn = client_ep.connect(addr, ALPN).await.unwrap();
         let (mut send, mut recv) = conn.open_bi().await.unwrap();
-        let sent = send_file_stream(&mut send, &mut recv, 101, &src)
-            .await
-            .unwrap();
+        let mut progress = Vec::new();
+        let sent = send_file_stream_with_progress(
+            &mut send,
+            &mut recv,
+            101,
+            &src,
+            |phase, bytes, total| {
+                progress.push((phase.to_owned(), bytes, total));
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            progress.first().unwrap(),
+            &(
+                "transferring".into(),
+                MAX_CHUNK_BYTES as u64,
+                data.len() as u64
+            )
+        );
+        assert_eq!(
+            progress.last().unwrap(),
+            &("verifying".into(), data.len() as u64, data.len() as u64)
+        );
+        assert!(progress.windows(2).all(|pair| pair[0].1 <= pair[1].1));
         conn.close(0u32.into(), b"done");
         let (path, rx_summary) = server.await.unwrap();
         assert_eq!(sent.resumed_from, MAX_CHUNK_BYTES as u64);

@@ -92,6 +92,7 @@ pub enum ObservedEvent {
 
 #[derive(Default)]
 pub struct Lifecycle {
+    pub transfer: Option<TransferStatus>,
     registered_until: Option<Instant>,
     registration_failed: bool,
     connected: bool,
@@ -101,6 +102,32 @@ pub struct Lifecycle {
     pub peer_permissions: Option<PeerPermissions>,
     pub peer_meta: Option<PeerMeta>,
     pending_audit: VecDeque<AuditEvent>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TransferStatus {
+    #[serde(default)]
+    pub file_name: Option<String>,
+    pub phase: String,
+    pub bytes: u64,
+    pub total: u64,
+    pub error: Option<String>,
+}
+
+impl TransferStatus {
+    pub fn connecting() -> Self {
+        Self {
+            file_name: None,
+            phase: "connecting".into(),
+            bytes: 0,
+            total: 0,
+            error: None,
+        }
+    }
+    pub fn is_terminal(&self) -> bool {
+        matches!(self.phase.as_str(), "completed" | "error" | "cancelled")
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -118,12 +145,55 @@ struct Event {
 }
 
 impl Lifecycle {
+    pub fn finish_transfer(&mut self) {
+        if let Some(transfer) = self.transfer.as_mut() {
+            if !transfer.is_terminal() {
+                transfer.phase = "error".into();
+                transfer.error =
+                    Some("La conexión terminó sin confirmar la recepción del archivo".into());
+            }
+        }
+    }
+
+    pub fn cancel_transfer(&mut self) {
+        if let Some(transfer) = self.transfer.as_mut() {
+            if !transfer.is_terminal() {
+                transfer.phase = "cancelled".into();
+            }
+        }
+    }
+
     /// Returns recognized events only. Never accepts credentials from child logs.
     pub fn observe(&mut self, line: &str, now: Instant) -> bool {
         !matches!(self.observe_event(line, now), ObservedEvent::Ignored)
     }
 
     pub fn observe_event(&mut self, line: &str, now: Instant) -> ObservedEvent {
+        if let Some(raw) = line.strip_prefix("CODEDESK_FILE_EVENT=") {
+            if raw.len() > 2048
+                || self
+                    .transfer
+                    .as_ref()
+                    .is_none_or(TransferStatus::is_terminal)
+            {
+                return ObservedEvent::Ignored;
+            }
+            let Ok(mut status) = serde_json::from_str::<TransferStatus>(raw) else {
+                return ObservedEvent::Ignored;
+            };
+            if !matches!(
+                status.phase.as_str(),
+                "awaiting-receiver" | "transferring" | "verifying" | "completed" | "error"
+            ) || status.bytes > status.total
+                || (status.phase == "completed" && status.bytes != status.total)
+            {
+                return ObservedEvent::Ignored;
+            }
+            status.error = clean_opt_text(status.error, 960);
+            status.file_name = self.transfer.as_ref().and_then(|t| t.file_name.clone());
+            self.transfer = Some(status);
+            return ObservedEvent::Handled;
+        }
         let Some(raw) = line.strip_prefix("CODEDESK_P2P_EVENT=") else {
             return ObservedEvent::Ignored;
         };
@@ -232,6 +302,48 @@ impl Lifecycle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_success_requires_explicit_verified_completion_and_terminal_states_are_stable() {
+        let mut lifecycle = Lifecycle::default();
+        lifecycle.transfer = Some(TransferStatus::connecting());
+        let now = Instant::now();
+        assert!(!lifecycle.observe("CODEDESK_FILE_EVENT={\"phase\":\"completed\",\"bytes\":20,\"total\":10,\"error\":null}", now));
+        for phase in ["transferring", "verifying"] {
+            assert!(lifecycle.observe(&format!("CODEDESK_FILE_EVENT={{\"phase\":\"{phase}\",\"bytes\":10,\"total\":10,\"error\":null}}"), now));
+            assert!(!lifecycle.transfer.as_ref().unwrap().is_terminal());
+        }
+        assert!(lifecycle.observe("CODEDESK_FILE_EVENT={\"phase\":\"error\",\"bytes\":0,\"total\":0,\"error\":\"El receptor rechazó el archivo\"}", now));
+        assert!(!lifecycle.observe("CODEDESK_FILE_EVENT={\"phase\":\"completed\",\"bytes\":10,\"total\":10,\"error\":null}", now));
+        assert_eq!(lifecycle.transfer.unwrap().phase, "error");
+        // File events cannot invent a transfer on a host or screen-only viewer.
+        assert!(!Lifecycle::default().observe(
+            "CODEDESK_FILE_EVENT={\"phase\":\"completed\",\"bytes\":0,\"total\":0,\"error\":null}",
+            now
+        ));
+    }
+
+    #[test]
+    fn process_exit_is_not_file_success_and_cancellation_keeps_verified_results() {
+        let now = Instant::now();
+        let mut lifecycle = Lifecycle::default();
+        lifecycle.transfer = Some(TransferStatus::connecting());
+        assert!(lifecycle.observe("CODEDESK_FILE_EVENT={\"phase\":\"verifying\",\"bytes\":10,\"total\":10,\"error\":null}", now));
+        lifecycle.finish_transfer();
+        assert_eq!(lifecycle.transfer.as_ref().unwrap().phase, "error");
+        lifecycle.transfer = Some(TransferStatus::connecting());
+        lifecycle.cancel_transfer();
+        lifecycle.finish_transfer();
+        assert_eq!(lifecycle.transfer.as_ref().unwrap().phase, "cancelled");
+        lifecycle.transfer = Some(TransferStatus::connecting());
+        assert!(lifecycle.observe(
+            "CODEDESK_FILE_EVENT={\"phase\":\"completed\",\"bytes\":0,\"total\":0,\"error\":null}",
+            now
+        ));
+        lifecycle.cancel_transfer();
+        lifecycle.finish_transfer();
+        assert_eq!(lifecycle.transfer.as_ref().unwrap().phase, "completed");
+    }
 
     #[test]
     fn reception_requires_a_live_acknowledged_lease_and_recovers_after_renewal() {

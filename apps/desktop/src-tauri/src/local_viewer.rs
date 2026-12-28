@@ -1,7 +1,9 @@
 // Copyright (c) 2026 Naiker Codes
 // SPDX-License-Identifier: AGPL-3.0-only
 
-use crate::p2p_status::{AuditEvent, Lifecycle, ObservedEvent, PeerMeta, PeerPermissions};
+use crate::p2p_status::{
+    AuditEvent, Lifecycle, ObservedEvent, PeerMeta, PeerPermissions, TransferStatus,
+};
 use std::{
     io::{BufRead, BufReader},
     path::PathBuf,
@@ -20,6 +22,7 @@ struct ManagedChild {
     lifecycle: Arc<Mutex<Lifecycle>>,
     host_otp: Option<String>,
     exit_reported: bool,
+    stderr_thread: Option<std::thread::JoinHandle<()>>,
 }
 impl ManagedChild {
     fn cleanup_temp_files(&mut self) {
@@ -58,6 +61,7 @@ pub struct P2pStatusDto {
     pub peer_name: Option<String>,
     pub peer_os: Option<String>,
     pub peer_device_id: Option<String>,
+    pub transfer: Option<TransferStatus>,
 }
 
 fn flush_host_audit(
@@ -135,6 +139,7 @@ fn spawn_managed_p2p(
     role: &str,
     host_otp: Option<String>,
     notifications_enabled: Arc<AtomicBool>,
+    sending_file: Option<String>,
 ) -> Result<ManagedChild, String> {
     command.stdout(Stdio::null()).stderr(Stdio::piped());
     hide_console(&mut command);
@@ -148,12 +153,19 @@ fn spawn_managed_p2p(
         }
     };
     let last_error = Arc::new(Mutex::new(None));
-    let lifecycle = Arc::new(Mutex::new(Lifecycle::default()));
+    let mut initial_lifecycle = Lifecycle::default();
+    initial_lifecycle.transfer = sending_file.map(|file_name| {
+        let mut transfer = TransferStatus::connecting();
+        transfer.file_name = Some(file_name);
+        transfer
+    });
+    let lifecycle = Arc::new(Mutex::new(initial_lifecycle));
     let is_host = role == "host";
+    let mut stderr_thread = None;
     if let Some(stderr) = child.stderr.take() {
         let store = Arc::clone(&last_error);
         let events = Arc::clone(&lifecycle);
-        let _ = std::thread::Builder::new()
+        stderr_thread = std::thread::Builder::new()
             .name("codedesk-p2p-stderr".into())
             .spawn(move || {
                 for line in BufReader::new(stderr).lines().map_while(Result::ok) {
@@ -182,7 +194,16 @@ fn spawn_managed_p2p(
                         *guard = Some(clean);
                     }
                 }
-            });
+            })
+            .ok();
+    }
+    if stderr_thread.is_none() {
+        let _ = child.kill();
+        let _ = child.wait();
+        for path in temp_files {
+            let _ = std::fs::remove_file(path);
+        }
+        return Err("No se pudo iniciar la lectura del estado P2P".into());
     }
     Ok(ManagedChild {
         child,
@@ -192,6 +213,7 @@ fn spawn_managed_p2p(
         lifecycle,
         host_otp,
         exit_reported: false,
+        stderr_thread,
     })
 }
 
@@ -414,6 +436,7 @@ pub fn open_local_viewer(
         lifecycle: Arc::new(Mutex::new(Lifecycle::default())),
         host_otp: None,
         exit_reported: false,
+        stderr_thread: None,
     });
     Ok(())
 }
@@ -491,6 +514,20 @@ fn validate_receive_dir(dir: &str) -> Result<PathBuf, String> {
         return Err("La ruta destino debe ser una carpeta real".into());
     }
     Ok(path)
+}
+
+fn validate_file_destination(
+    allow_files: bool,
+    dir: Option<&str>,
+) -> Result<Option<PathBuf>, String> {
+    match (allow_files, dir.filter(|s| !s.trim().is_empty())) {
+        (true, Some(raw)) => validate_receive_dir(raw).map(Some),
+        (true, None) => {
+            Err("Selecciona una carpeta de destino antes de permitir recibir archivos".into())
+        }
+        (false, Some(_)) => Err("Activa el permiso de archivos para elegir carpeta destino".into()),
+        (false, None) => Ok(None),
+    }
 }
 
 fn validate_send_file(file: &str) -> Result<PathBuf, String> {
@@ -617,11 +654,7 @@ pub fn start_p2p_host(
     let otp = validate_otp(&otp)?;
     let allow_files = allow_files.unwrap_or(false);
     let allow_audio = allow_audio.unwrap_or(false);
-    let rx_dir = match receive_dir.as_deref().filter(|s| !s.trim().is_empty()) {
-        Some(raw) if allow_files => Some(validate_receive_dir(raw)?),
-        Some(_) => return Err("Activa el permiso de archivos para elegir carpeta destino".into()),
-        None => None,
-    };
+    let rx_dir = validate_file_destination(allow_files, receive_dir.as_deref())?;
     let mut slot = state.p2p.lock().map_err(|_| "Estado P2P no disponible")?;
     if let Some(prev) = slot.as_mut() {
         if prev.child.try_wait().map_err(|e| e.to_string())?.is_none() {
@@ -672,6 +705,7 @@ pub fn start_p2p_host(
         "host",
         Some(otp),
         Arc::clone(&state.windows_notifications),
+        None,
     )?;
     *slot = Some(managed);
     storage.append_audit_best_effort(
@@ -769,6 +803,10 @@ pub fn connect_p2p_peer(
         "viewer",
         None,
         Arc::clone(&state.windows_notifications),
+        tx_file
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .map(|name| name.to_string_lossy().into_owned()),
     )?;
     *slot = Some(managed);
     storage.append_audit_best_effort(
@@ -832,9 +870,15 @@ pub fn get_p2p_status(
                 peer_name: meta.peer_name,
                 peer_os: meta.peer_os,
                 peer_device_id: meta.peer_device_id,
+                transfer: entry.lifecycle.lock().ok().and_then(|l| l.transfer.clone()),
             })
         }
         Some(status) => {
+            // Drain final stderr events before interpreting process exit. Exit success
+            // alone must never be mistaken for receiver confirmation.
+            if let Some(reader) = entry.stderr_thread.take() {
+                let _ = reader.join();
+            }
             entry.cleanup_temp_files();
             let role = entry.role.clone();
             let audit_events = entry
@@ -845,7 +889,12 @@ pub fn get_p2p_status(
                 .unwrap_or_default();
             flush_host_audit(&storage, role.as_deref(), audit_events);
             let exit_code = status.code();
-            let last_error = if status.success() {
+            let transfer = entry.lifecycle.lock().ok().and_then(|mut l| {
+                l.finish_transfer();
+                l.transfer.clone()
+            });
+            let cancelled = transfer.as_ref().is_some_and(|t| t.phase == "cancelled");
+            let last_error = if status.success() || cancelled {
                 None
             } else {
                 entry.last_error.lock().ok().and_then(|g| g.clone())
@@ -869,7 +918,12 @@ pub fn get_p2p_status(
                 exit_code,
                 last_error,
                 role,
-                phase: if status.success() { "stopped" } else { "error" }.into(),
+                phase: if status.success() || cancelled {
+                    "stopped"
+                } else {
+                    "error"
+                }
+                .into(),
                 receiving: false,
                 host_otp: None,
                 peer_id: None,
@@ -879,6 +933,7 @@ pub fn get_p2p_status(
                 peer_name: None,
                 peer_os: None,
                 peer_device_id: None,
+                transfer,
             })
         }
     }
@@ -910,12 +965,23 @@ pub fn stop_p2p_processes(
     storage: tauri::State<crate::storage::LocalStorage>,
 ) -> Result<(), String> {
     let mut slot = state.p2p.lock().map_err(|_| "Estado P2P no disponible")?;
-    let stopped = if let Some(mut entry) = slot.take() {
+    let stopped = if let Some(entry) = slot.as_mut() {
+        if let Ok(mut lifecycle) = entry.lifecycle.lock() {
+            lifecycle.cancel_transfer();
+        }
         entry.stop();
         true
     } else {
         false
     };
+    // Retain terminal file results for the Files page, including cancellation.
+    // Other sessions keep the existing stopped/no-process lifecycle.
+    if slot
+        .as_ref()
+        .is_some_and(|entry| entry.lifecycle.lock().is_ok_and(|l| l.transfer.is_none()))
+    {
+        *slot = None;
+    }
     if stopped {
         storage.append_audit_best_effort("p2p_stop", None, "Proceso P2P detenido por usuario");
     }
@@ -982,6 +1048,9 @@ mod tests {
     }
     #[test]
     fn validates_receive_dir_and_send_file_paths() {
+        assert!(validate_file_destination(true, None).is_err());
+        assert!(validate_file_destination(true, Some("  ")).is_err());
+        assert!(validate_file_destination(false, None).unwrap().is_none());
         let dir = std::env::temp_dir().join(format!(
             "codedesk-lv-test-{}-{}",
             std::process::id(),
@@ -995,6 +1064,12 @@ mod tests {
         std::fs::write(&file, b"abc").unwrap();
 
         assert!(validate_receive_dir(&dir.to_string_lossy()).is_ok());
+        assert!(
+            validate_file_destination(true, Some(&dir.to_string_lossy()))
+                .unwrap()
+                .is_some()
+        );
+        assert!(validate_file_destination(true, Some(&file.to_string_lossy())).is_err());
         assert!(validate_receive_dir(&file.to_string_lossy()).is_err());
         assert!(validate_receive_dir("").is_err());
         assert!(validate_send_file(&file.to_string_lossy()).is_ok());

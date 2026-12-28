@@ -11,6 +11,7 @@ pub enum CodecMode {
 }
 #[derive(Debug)]
 pub struct Options {
+    pub agent_session_file: Option<PathBuf>,
     pub monitor: Option<usize>,
     pub list_monitors: bool,
     pub test_pattern: bool,
@@ -57,6 +58,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            agent_session_file: None,
             monitor: None,
             list_monitors: false,
             test_pattern: false,
@@ -245,6 +247,11 @@ impl Options {
                 "--relay" => options.relay = true,
                 "--allow-input" => options.allow_input = true,
                 "--allow-clipboard" => options.allow_clipboard = true,
+                "--agent-session-file" => {
+                    options.agent_session_file = Some(PathBuf::from(
+                        args.next().ok_or("Falta ruta de estado del agente")?,
+                    ))
+                }
                 "--allow-files" => options.allow_files = true,
                 "--allow-audio" => options.allow_audio = true,
                 "--receive-dir" => {
@@ -364,6 +371,10 @@ impl Options {
         if options.host && options.is_remote_viewer() {
             return Err("Elige --host o --connect/--connect-file".into());
         }
+        if options.agent_session_file.is_some() && (!options.host || options.test_consent.is_some())
+        {
+            return Err("--agent-session-file requiere un host con consentimiento real".into());
+        }
         if options.test_consent.is_some()
             && (!options.host || !options.test_pattern || options.monitor.is_some())
         {
@@ -397,6 +408,9 @@ impl Options {
         }
         if options.receive_dir.is_some() && (!options.host || !options.allow_files) {
             return Err("--receive-dir requiere --host y --allow-files".into());
+        }
+        if options.allow_files && options.receive_dir.is_none() {
+            return Err("--allow-files requiere una carpeta de destino con --receive-dir".into());
         }
         if (options.request_input
             || options.request_clipboard
@@ -693,6 +707,31 @@ mod tests {
     }
     #[test]
     fn accepts_p2p_host_and_viewer_flags_with_auth_and_permissions() {
+        assert!(parse(&["--agent-session-file", "state.json"]).is_err());
+        assert!(
+            parse(&[
+                "--host",
+                "--test-pattern",
+                "--codec",
+                "h264",
+                "--test-consent",
+                "accept",
+                "--agent-session-file",
+                "state.json"
+            ])
+            .is_err()
+        );
+        assert!(
+            parse(&[
+                "--host",
+                "--test-pattern",
+                "--codec",
+                "h264",
+                "--allow-files"
+            ])
+            .unwrap_err()
+            .contains("--receive-dir")
+        );
         let h = parse(&[
             "--host",
             "--test-pattern",

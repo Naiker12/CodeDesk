@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Naiker Codes
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Secure Named Pipe server, strict elevated-host launch planner, and manual service spec.
+//! Cancelable Named Pipe server and supervised elevated-host lifecycle.
 //! Security invariants:
 //! - Never auto-installs a Windows service or modifies registry / UAC settings.
 //! - Named Pipe ACL restricts access strictly to SYSTEM (`SY`) and local Administrators (`BA`).
@@ -67,6 +67,9 @@ pub fn build_elevated_launch_plan(
         return Err("Índice de monitor inválido (1–16)".into());
     }
     let permissions = perms_from_mask(permissions_mask);
+    if permissions_mask & !crate::protocol::ALL_PERMS_MASK != 0 {
+        return Err("Máscara de permisos con bits desconocidos".into());
+    }
     if !permissions.screen {
         return Err("La sesión elevada requiere permiso de vista".into());
     }
@@ -110,7 +113,8 @@ pub fn build_elevated_launch_plan(
     })
 }
 
-/// Pure request dispatcher decoupled from Win32 pipe I/O for deterministic testing.
+/// Request dispatcher. Success requires a real supervised process; active session
+/// additionally requires a fresh authenticated-session heartbeat from that process.
 pub struct AgentServer {
     pub policy: AgentPolicy,
     pub audit: AuditLog,
@@ -118,6 +122,10 @@ pub struct AgentServer {
     pub active_input_granted: bool,
     pub viewer_exe: PathBuf,
     pub last_launch: Option<LaunchPlan>,
+    state_dir: Option<PathBuf>,
+    authenticated_session: Option<codedesk_domain::Session>,
+    #[cfg(windows)]
+    host: Option<crate::host_runtime::HostRuntime>,
     sas: SasController,
 }
 
@@ -130,11 +138,82 @@ impl AgentServer {
             active_input_granted: false,
             viewer_exe,
             last_launch: None,
+            state_dir: None,
+            authenticated_session: None,
+            #[cfg(windows)]
+            host: None,
             sas: SasController::default(),
         }
     }
 
+    pub fn with_state_dir(mut self, state_dir: PathBuf) -> Self {
+        self.state_dir = Some(state_dir);
+        self
+    }
+
+    /// Called also during idle pipe waits: revoke on exit, stale heartbeat or deadline.
+    pub fn tick(&mut self) {
+        #[cfg(windows)]
+        {
+            if self.host.as_ref().is_some_and(|h| !h.running()) {
+                self.host = None;
+                self.last_launch = None;
+                self.audit.append_best_effort(
+                    "elevated_host_exit",
+                    "ok",
+                    "unknown",
+                    None,
+                    "process exited or deadline reached",
+                );
+            }
+            self.authenticated_session = self.host.as_ref().and_then(|h| h.session());
+        }
+        self.active_session = self.authenticated_session.is_some();
+        self.active_input_granted = self
+            .authenticated_session
+            .as_ref()
+            .is_some_and(|s| s.authorize(codedesk_domain::Action::Input).is_ok());
+    }
+
+    fn stop_host(&mut self) {
+        #[cfg(windows)]
+        {
+            self.host = None;
+        }
+        self.authenticated_session = None;
+        self.active_session = false;
+        self.active_input_granted = false;
+        self.last_launch = None;
+    }
+
+    fn launch_host(&mut self, mut plan: LaunchPlan) -> Result<(), String> {
+        self.policy.validate()?;
+        #[cfg(windows)]
+        {
+            if self.host.is_some() {
+                return Err("Detén el host elevado existente antes de iniciar otro".into());
+            }
+            let state = self
+                .state_dir
+                .as_ref()
+                .ok_or("Configura el directorio de estado y host.json antes de iniciar el host")?;
+            self.host = Some(crate::host_runtime::HostRuntime::start(
+                &mut plan,
+                state,
+                self.policy.max_session_minutes,
+            )?);
+            self.last_launch = Some(plan);
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = &mut plan;
+            Err("El host elevado requiere Windows".into())
+        }
+    }
+
     pub fn handle_request(&mut self, request: AgentRequest, desktop: DesktopKind) -> AgentResponse {
+        self.tick();
         match request {
             AgentRequest::Ping => AgentResponse::Pong {
                 version: AGENT_IPC_VERSION,
@@ -154,23 +233,34 @@ impl AgentServer {
                 match build_elevated_launch_plan(
                     &self.policy,
                     &self.viewer_exe,
-                    desktop,
+                    // Consent must start on the interactive user desktop, never
+                    // the agent's Session 0 desktop or an invisible window station.
+                    DesktopKind::UserDefault,
                     monitor,
                     permissions_mask,
                 ) {
-                    Ok(plan) => {
-                        self.audit.append_best_effort(
-                            "elevated_host_planned",
-                            "ok",
-                            desktop.as_str(),
-                            None,
-                            &format!("monitor={} desktop={}", plan.monitor, plan.desktop_name),
-                        );
-                        self.active_session = true;
-                        self.active_input_granted = plan.permissions.input;
-                        self.last_launch = Some(plan);
-                        AgentResponse::Ok
-                    }
+                    Ok(plan) => match self.launch_host(plan) {
+                        Ok(()) => {
+                            self.audit.append_best_effort(
+                                "elevated_host_started",
+                                "ok",
+                                desktop.as_str(),
+                                None,
+                                "managed process created; consent required",
+                            );
+                            AgentResponse::Ok
+                        }
+                        Err(message) => {
+                            self.audit.append_best_effort(
+                                "elevated_host_start_failed",
+                                "error",
+                                desktop.as_str(),
+                                None,
+                                &message,
+                            );
+                            AgentResponse::Error { message }
+                        }
+                    },
                     Err(reason) => {
                         self.audit.append_best_effort(
                             "elevated_host_denied",
@@ -211,21 +301,13 @@ impl AgentServer {
                         reason: reason.into(),
                     };
                 }
-                let result = if let (Ok(local), Ok(peer)) = (
-                    codedesk_domain::DeviceId::parse("100000001"),
-                    codedesk_domain::DeviceId::parse("100000002"),
-                ) {
-                    codedesk_domain::Session::request(&local, peer, Permissions::CONTROL)
-                        .and_then(|mut s| {
-                            s.authenticate()?;
-                            s.accept(Permissions::CONTROL)?;
-                            Ok(s)
-                        })
-                        .map_err(|e| e.to_string())
-                        .and_then(|s| self.sas.trigger_os_sas(&self.policy, &s))
-                } else {
-                    Err("No se pudo construir contexto de sesión SAS".into())
-                };
+                let result = self
+                    .authenticated_session
+                    .as_ref()
+                    .ok_or_else(|| {
+                        "No hay sesión autenticada vigente del host administrado".to_string()
+                    })
+                    .and_then(|session| self.sas.trigger_os_sas(&self.policy, session));
                 match result {
                     Ok(()) => {
                         self.audit.append_best_effort(
@@ -250,9 +332,7 @@ impl AgentServer {
                 }
             }
             AgentRequest::StopActiveHost => {
-                self.active_session = false;
-                self.active_input_granted = false;
-                self.last_launch = None;
+                self.stop_host();
                 self.audit.append_best_effort(
                     "stop_active_host",
                     "ok",
@@ -275,7 +355,7 @@ pub fn service_spec(agent_exe: &Path, state_dir: &Path) -> String {
             "Pipe IPC:  {pipe}\n",
             "ACL SDDL:  {sddl}  (solo SYSTEM y Administradores locales; clientes remotos rechazados)\n\n",
             "Crear servicio bajo demanda (PowerShell como Administrador):\n",
-            "  sc.exe create CodeDeskAgent binPath= \"\\\"{exe}\\\" --run-pipe --state-dir \\\"{state}\\\"\" start= demand obj= LocalSystem\n",
+            "  sc.exe create CodeDeskAgent binPath= \"\\\"{exe}\\\" --run-service --state-dir \\\"{state}\\\"\" start= demand obj= LocalSystem\n",
             "  sc.exe description CodeDeskAgent \"Servicio auxiliar opcional de CodeDesk para UAC y acceso desatendido\"\n\n",
             "Política opcional para SendSAS (Ctrl+Alt+Supr):\n",
             "  gpedit.msc -> Configuración del equipo -> Plantillas administrativas -> Componentes de Windows ->\n",
@@ -293,141 +373,86 @@ pub fn service_spec(agent_exe: &Path, state_dir: &Path) -> String {
 
 #[cfg(windows)]
 pub fn run_pipe_server(server: &mut AgentServer, stop: Arc<AtomicBool>) -> Result<(), String> {
+    run_named_pipe_server(server, stop, PIPE_NAME, Some(PIPE_SDDL))
+}
+
+#[cfg(windows)]
+fn run_named_pipe_server(
+    server: &mut AgentServer,
+    stop: Arc<AtomicBool>,
+    name: &str,
+    sddl: Option<&str>,
+) -> Result<(), String> {
     use crate::protocol::{
         MAX_IPC_FRAME_BYTES, decode_request, encode_response, encode_wire_frame,
-        read_wire_frame_bounded,
     };
-    use std::io::Cursor;
-    use windows::{
-        Win32::{
-            Foundation::{CloseHandle, ERROR_PIPE_CONNECTED, HANDLE, LocalFree},
-            Security::{
-                Authorization::{
-                    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-                },
-                PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
-            },
-            Storage::FileSystem::{
-                FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
-            },
-            System::Pipes::{
-                ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
-                PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
-            },
-        },
-        core::PCWSTR,
-    };
-
-    let pipe_wide: Vec<u16> = PIPE_NAME.encode_utf16().chain(Some(0)).collect();
-    let sddl_wide: Vec<u16> = PIPE_SDDL.encode_utf16().chain(Some(0)).collect();
-    let mut sd = PSECURITY_DESCRIPTOR::default();
-    unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            PCWSTR(sddl_wide.as_ptr()),
-            SDDL_REVISION_1,
-            &mut sd,
-            None,
-        )
-        .map_err(|e| format!("No se pudo construir ACL SDDL del pipe: {e}"))?;
-    }
-    let sa = SECURITY_ATTRIBUTES {
-        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: sd.0,
-        bInheritHandle: false.into(),
-    };
-    let pipe = unsafe {
-        let handle = CreateNamedPipeW(
-            PCWSTR(pipe_wide.as_ptr()),
-            PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
-            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-            1,
-            MAX_IPC_FRAME_BYTES as u32 + 4,
-            MAX_IPC_FRAME_BYTES as u32 + 4,
-            5000,
-            Some(&sa),
-        );
-        let _ = LocalFree(Some(windows::Win32::Foundation::HLOCAL(sd.0)));
-        handle
-    };
-    if pipe.is_invalid() {
-        return Err("No se pudo crear el Named Pipe restringido (requiere privilegios de Administrador o SYSTEM)".into());
-    }
+    use std::time::{Duration, Instant};
+    let pipe = crate::pipe::Pipe::create(name, sddl)?;
     server.audit.append_best_effort(
         "pipe_server_start",
         "ok",
-        desktop::detect_input_desktop().as_str(),
+        "unknown",
         None,
-        "sddl=SY,BA reject_remote=true",
+        "restricted local pipe",
     );
-
-    struct PipeGuard(HANDLE);
-    impl Drop for PipeGuard {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = CloseHandle(self.0);
-            }
-        }
-    }
-    let guard = PipeGuard(pipe);
-
     while !stop.load(Ordering::Acquire) {
-        let connected = unsafe { ConnectNamedPipe(guard.0, None) };
-        if let Err(err) = connected
-            && err.code().0 as u32 != ERROR_PIPE_CONNECTED.0
-        {
+        if pipe.connect(&stop, &mut || server.tick()).is_err() {
+            pipe.disconnect();
+            if stop.load(Ordering::Acquire) {
+                break;
+            }
             continue;
         }
-        let mut len_buf = [0u8; 4];
-        let mut read = 0u32;
-        let ok = unsafe { ReadFile(guard.0, Some(&mut len_buf), Some(&mut read), None) }.is_ok()
-            && read == 4;
-        if ok {
-            let len = u32::from_le_bytes(len_buf) as usize;
-            let resp = if !(2..=MAX_IPC_FRAME_BYTES).contains(&len) {
-                AgentResponse::Error {
-                    message: "Longitud de frame IPC inválida".into(),
-                }
-            } else {
-                let mut body = vec![0u8; len];
-                let body_ok = unsafe { ReadFile(guard.0, Some(&mut body), Some(&mut read), None) }
-                    .is_ok()
-                    && read as usize == len;
-                if !body_ok {
-                    AgentResponse::Error {
-                        message: "Frame IPC truncado".into(),
-                    }
-                } else {
-                    let mut combined = Vec::with_capacity(4 + len);
-                    combined.extend_from_slice(&len_buf);
-                    combined.extend_from_slice(&body);
-                    let mut cursor = Cursor::new(combined);
-                    match read_wire_frame_bounded(&mut cursor)
-                        .and_then(|b| decode_request(&b).map_err(str::to_owned))
-                    {
-                        Ok(req) => server.handle_request(req, desktop::detect_input_desktop()),
-                        Err(message) => AgentResponse::Error { message },
-                    }
-                }
-            };
-            if let Ok(raw) = encode_response(&resp).and_then(|r| encode_wire_frame(&r)) {
-                let mut written = 0u32;
-                let _ = unsafe { WriteFile(guard.0, Some(&raw), Some(&mut written), None) };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let exchange = (|| -> Result<(), String> {
+            let mut header = [0u8; 4];
+            pipe.read_exact(&mut header, &stop, deadline, &mut || server.tick())?;
+            let len = u32::from_le_bytes(header) as usize;
+            if !(2..=MAX_IPC_FRAME_BYTES).contains(&len) {
+                return Err("Longitud IPC inválida".into());
             }
-        }
-        unsafe {
-            let _ = DisconnectNamedPipe(guard.0);
-        }
+            let mut payload = vec![0u8; len];
+            pipe.read_exact(&mut payload, &stop, deadline, &mut || server.tick())?;
+            if stop.load(Ordering::Acquire) {
+                return Err("Agente detenido".into());
+            }
+            let response = match decode_request(&payload) {
+                Ok(request) => server.handle_request(request, desktop::detect_input_desktop()),
+                Err(message) => AgentResponse::Error {
+                    message: message.into(),
+                },
+            };
+            let raw = encode_response(&response)
+                .or_else(|_| {
+                    encode_response(&AgentResponse::Error {
+                        message: "La operación falló; consulta la auditoría local del agente"
+                            .into(),
+                    })
+                })
+                .and_then(|r| encode_wire_frame(&r))
+                .map_err(str::to_owned)?;
+            let response_deadline = Instant::now() + Duration::from_secs(5);
+            pipe.write_all(&raw, &stop, response_deadline, &mut || server.tick())?;
+            // Disconnecting immediately can discard an unread response. Wait
+            // for client close/ACK with cancelable I/O, never FlushFileBuffers.
+            let _ = pipe.read_exact(&mut [0u8; 1], &stop, response_deadline, &mut || {
+                server.tick()
+            });
+            Ok(())
+        })();
+        let _ = exchange;
+        pipe.disconnect();
     }
+    server.stop_host();
     server.audit.append_best_effort(
         "pipe_server_stop",
         "ok",
-        desktop::detect_input_desktop().as_str(),
+        "unknown",
         None,
-        "stopped",
+        "host and IPC stopped",
     );
     Ok(())
 }
-
 #[cfg(not(windows))]
 pub fn run_pipe_server(_: &mut AgentServer, _: Arc<AtomicBool>) -> Result<(), String> {
     Err("El servidor Named Pipe de CodeDesk Agent requiere Windows".into())
@@ -482,14 +507,14 @@ mod tests {
     }
 
     #[test]
-    fn builds_strict_launch_plan_when_policy_allows_and_stops_cleanly() {
+    fn builds_strict_plan_but_never_reports_success_without_an_actual_process() {
         let (dir, viewer, audit) = temp_fixture();
         let mut server = AgentServer::new(
             AgentPolicy::new(false, true, false),
             AuditLog::new(audit),
             viewer,
         );
-        assert_eq!(
+        assert!(matches!(
             server.handle_request(
                 AgentRequest::RequestElevatedHost {
                     monitor: 2,
@@ -497,9 +522,18 @@ mod tests {
                 },
                 DesktopKind::WinlogonSecure
             ),
-            AgentResponse::Ok
-        );
-        let plan = server.last_launch.as_ref().unwrap();
+            AgentResponse::Error { .. }
+        ));
+        assert!(!server.active_session);
+        assert!(server.last_launch.is_none());
+        let plan = build_elevated_launch_plan(
+            &server.policy,
+            &server.viewer_exe,
+            DesktopKind::WinlogonSecure,
+            2,
+            PERM_VIEW | PERM_CLIPBOARD,
+        )
+        .unwrap();
         assert_eq!(plan.desktop_name, r"winsta0\winlogon");
         assert!(!plan.args.iter().any(|a| a == "--hidden"));
         assert!(plan.args.contains(&"--allow-clipboard".to_owned()));
@@ -518,6 +552,80 @@ mod tests {
         let spec = service_spec(Path::new(r"C:\CodeDesk\codedesk-agent.exe"), &dir);
         assert!(spec.contains("D:P(A;;GA;;;SY)(A;;GA;;;BA)"));
         assert!(spec.contains("start= demand"));
+        assert!(spec.contains("--run-service"));
+        // Public status flags must never authorize SAS without the managed host context.
+        server.policy.allow_sas = true;
+        server.active_session = true;
+        server.active_input_granted = true;
+        assert!(matches!(
+            server.handle_request(AgentRequest::SendSas, DesktopKind::UserDefault),
+            AgentResponse::Denied { .. }
+        ));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn fragmented_pipe_request_gets_complete_response_and_stop_wakes_next_accept() {
+        use std::{
+            io::{Read, Write},
+            sync::mpsc,
+            time::{Duration, Instant},
+        };
+        let (dir, viewer, audit) = temp_fixture();
+        let name = format!(
+            r"\\.\pipe\codedesk-agent-exchange-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let stop = Arc::new(AtomicBool::new(false));
+        let signal = stop.clone();
+        let worker_name = name.clone();
+        let (done_tx, done_rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let mut server = AgentServer::new(AgentPolicy::default(), AuditLog::new(audit), viewer);
+            let result = run_named_pipe_server(&mut server, signal, &worker_name, None);
+            done_tx.send(result).unwrap();
+        });
+        let started = Instant::now();
+        let mut client = loop {
+            match std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&name)
+            {
+                Ok(file) => break file,
+                Err(_) if started.elapsed() < Duration::from_secs(3) => {
+                    std::thread::sleep(Duration::from_millis(10))
+                }
+                Err(e) => panic!("pipe did not start: {e}"),
+            }
+        };
+        let frame = crate::protocol::encode_wire_frame(
+            &crate::protocol::encode_request(&AgentRequest::Ping).unwrap(),
+        )
+        .unwrap();
+        for byte in frame {
+            client.write_all(&[byte]).unwrap();
+        }
+        let mut header = [0u8; 4];
+        client.read_exact(&mut header).unwrap();
+        let mut payload = vec![0; u32::from_le_bytes(header) as usize];
+        client.read_exact(&mut payload).unwrap();
+        assert!(matches!(
+            crate::protocol::decode_response(&payload).unwrap(),
+            AgentResponse::Pong { .. }
+        ));
+        drop(client);
+        stop.store(true, Ordering::Release);
+        done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+            .unwrap();
+        worker.join().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

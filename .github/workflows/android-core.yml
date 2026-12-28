@@ -1,0 +1,95 @@
+name: Android client (phase 1)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'apps/mobile-core/**'
+      - 'apps/android/**'
+      - 'docs/android-phase-*.md'
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.cargo/**'
+      - '.github/workflows/android-core.yml'
+  pull_request:
+    paths:
+      - 'apps/mobile-core/**'
+      - 'apps/android/**'
+      - 'docs/android-phase-*.md'
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.cargo/**'
+      - '.github/workflows/android-core.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-core-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  arm64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      NDK_VERSION: '27.1.12297006'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+          components: rustfmt
+      - uses: android-actions/setup-android@v3
+        with:
+          cmdline-tools-version: '13114758'
+      - name: Install pinned NDK and cargo-ndk
+        run: |
+          sdkmanager "ndk;$NDK_VERSION" "platforms;android-36" "build-tools;36.0.0"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          cargo install cargo-ndk --version 4.1.2 --locked
+      - name: Check formatting and FFI validation on the host
+        run: |
+          cargo fmt -p codedesk-mobile-core -p codedesk-infra-net --check
+          cargo test --locked -p codedesk-mobile-core --lib
+      - name: Build Android shared library (API 24, arm64-v8a)
+        run: cargo ndk -t arm64-v8a --platform 24 -o target/android-core/jniLibs build --locked --release -p codedesk-mobile-core --lib
+      - name: Generate Kotlin bindings from the Android library
+        run: |
+          cargo run --locked -p codedesk-mobile-core --features bindgen --bin codedesk-uniffi-bindgen -- generate \
+            target/android-core/jniLibs/arm64-v8a/libcodedesk_mobile_core.so \
+            --language kotlin \
+            --out-dir target/android-core/kotlin --no-format --metadata-no-deps
+      - name: Verify ELF architecture and exported FFI symbols
+        run: |
+          lib=target/android-core/jniLibs/arm64-v8a/libcodedesk_mobile_core.so
+          llvm="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          "$llvm/llvm-readelf" -h "$lib" | tee target/android-core/elf-header.txt
+          grep -q 'AArch64' target/android-core/elf-header.txt
+          "$llvm/llvm-nm" -D --defined-only "$lib" > target/android-core/exports.txt
+          grep -q 'uniffi_codedesk_mobile_core' target/android-core/exports.txt
+          test -s target/android-core/kotlin/com/naikercodes/codedesk/core/codedesk_mobile_core.kt
+          cp docs/android-phase-0.md target/android-core/README.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: codedesk-mobile-core-arm64-v8a
+          path: target/android-core/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Build and verify debug APK
+        working-directory: apps/android
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest :app:lintDebug --console=plain
+      - uses: actions/upload-artifact@v4
+        with:
+          name: codedesk-android-phase1-arm64-v8a
+          path: apps/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14

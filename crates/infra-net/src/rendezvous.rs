@@ -75,6 +75,18 @@ pub fn register_id(
     register_id_with_ttl(base_url, device_id, ticket, owner_token, signing_key).map(|_| ())
 }
 
+fn format_request_error(base: &str, err: &reqwest::Error) -> String {
+    if err.is_timeout() {
+        format!("Tiempo de espera agotado al conectar con el servidor rendezvous ({base}).")
+    } else if err.is_connect() {
+        format!(
+            "No se pudo conectar al servidor rendezvous ({base}). Verifica que esté encendido o configúralo en Ajustes → Servidor propio."
+        )
+    } else {
+        format!("Error de red al comunicarse con el servidor rendezvous ({base}).")
+    }
+}
+
 fn register_id_with_ttl(
     base_url: &str,
     device_id: &str,
@@ -84,6 +96,7 @@ fn register_id_with_ttl(
 ) -> Result<Duration, String> {
     let id = DeviceId::parse(device_id).map_err(|e| e.to_string())?;
     let base = validate_http_base(base_url)?;
+    let base_err = base.clone();
     let url = format!("{base}/v1/register");
     let key = iroh::SecretKey::from_bytes(signing_key);
     let challenge_url = format!("{base}/v2/challenge");
@@ -109,11 +122,13 @@ fn register_id_with_ttl(
                 )
                 .send()
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| format_request_error(&base_err, &e))?;
             read_bounded(challenge_response).await
         })
         .await
-        .map_err(|_| "Timeout solicitando challenge al rendezvous".to_string())??;
+        .map_err(|_| {
+            "Tiempo de espera agotado al contactar el servidor rendezvous.".to_string()
+        })??;
         if code != 200 {
             return Err(format!("Rendezvous rechazó challenge ({code})"));
         }
@@ -139,8 +154,10 @@ fn register_id_with_ttl(
                 .send(),
         )
         .await
-        .map_err(|_| "Timeout registrando en rendezvous".to_string())?
-        .map_err(|e| format!("No se pudo conectar al rendezvous: {e}"))?;
+        .map_err(|_| {
+            "Tiempo de espera agotado al registrar en el servidor rendezvous.".to_string()
+        })?
+        .map_err(|e| format_request_error(&base_err, &e))?;
         read_bounded(res).await
     })?;
     if status != 200 {
@@ -232,6 +249,7 @@ pub fn lookup_id(base_url: &str, device_id: &str) -> Result<String, String> {
     let id = DeviceId::parse(device_id).map_err(|e| e.to_string())?;
     let base = validate_http_base(base_url)?;
     let url = format!("{base}/v1/lookup/{}", id.as_str());
+    let base_err = base.clone();
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -240,8 +258,10 @@ pub fn lookup_id(base_url: &str, device_id: &str) -> Result<String, String> {
         let http = client()?;
         let res = timeout(Duration::from_secs(6), http.get(url).send())
             .await
-            .map_err(|_| "Timeout consultando rendezvous".to_string())?
-            .map_err(|e| format!("No se pudo conectar al rendezvous: {e}"))?;
+            .map_err(|_| {
+                "Tiempo de espera agotado al consultar el servidor rendezvous.".to_string()
+            })?
+            .map_err(|e| format_request_error(&base_err, &e))?;
         read_bounded(res).await
     })?;
     if status != 200 {
@@ -275,6 +295,7 @@ pub fn check_presence(base_url: &str, ids: &[String]) -> Result<Vec<String>, Str
         })
         .collect::<Result<Vec<_>, _>>()?;
     let base = validate_http_base(base_url)?;
+    let base_err = base.clone();
     let url = format!("{base}/v1/presence");
     let body = serde_json::json!({ "ids": normalized }).to_string();
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -291,8 +312,8 @@ pub fn check_presence(base_url: &str, ids: &[String]) -> Result<Vec<String>, Str
                 .send(),
         )
         .await
-        .map_err(|_| "Timeout consultando presencia en rendezvous".to_string())?
-        .map_err(|e| format!("No se pudo conectar al rendezvous: {e}"))?;
+        .map_err(|_| "Tiempo de espera agotado al consultar presencia en rendezvous.".to_string())?
+        .map_err(|e| format_request_error(&base_err, &e))?;
         read_bounded(res).await
     })?;
     if status != 200 {
@@ -398,5 +419,30 @@ mod tests {
         ] {
             assert!(validate_http_base(bad).is_err(), "expected err for {bad}");
         }
+    }
+
+    #[test]
+    fn closed_port_returns_friendly_spanish_error() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let url = format!("http://{addr}");
+        let err = register_id(
+            &url,
+            "123456789",
+            r#"{"id":"test"}"#,
+            "stable-owner-token-for-test",
+            &[7u8; 32],
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("No se pudo conectar al servidor rendezvous"),
+            "unexpected: {err}"
+        );
+        assert!(err.contains("Ajustes"), "unexpected: {err}");
+        assert!(
+            !err.contains("error sending request"),
+            "raw reqwest leaked: {err}"
+        );
     }
 }

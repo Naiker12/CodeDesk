@@ -1462,6 +1462,43 @@ enum AttemptOutcome {
     Idle,
 }
 
+/// Cancellation and observable consent state for interactive clients. No authentication
+/// or permission decision can be changed through this handle.
+#[derive(Default)]
+pub struct ViewerConnectControl {
+    pub cancelled: AtomicBool,
+    pub consent_pending: AtomicBool,
+}
+
+async fn viewer_cancelled(control: &ViewerConnectControl) {
+    while !control.cancelled.load(Ordering::Acquire) {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+async fn read_viewer_control(
+    conn: &Connection,
+    recv: &mut RecvStream,
+) -> Result<ControlMessage, String> {
+    read_control(recv).await.map_err(|error| {
+        // A QUIC application close can overtake the final Reject stream bytes.
+        // Preserve the host's existing close codes so clients display the correct error.
+        match conn.close_reason() {
+            Some(iroh::endpoint::ConnectionError::ApplicationClosed(reason))
+                if reason.error_code == 7u32.into() =>
+            {
+                "Solicitud rechazada (7): consentimiento no otorgado".into()
+            }
+            Some(iroh::endpoint::ConnectionError::ApplicationClosed(reason))
+                if reason.error_code == 6u32.into() =>
+            {
+                "Autenticación rechazada (6)".into()
+            }
+            _ => error,
+        }
+    })
+}
+
 pub struct ViewerSession {
     runtime: Runtime,
     endpoint: Endpoint,
@@ -1498,10 +1535,35 @@ impl ViewerSession {
         connect_timeout: Duration,
         resume_token: Option<[u8; 32]>,
     ) -> Result<Self, String> {
+        Self::connect_with_control(
+            ticket,
+            otp,
+            config,
+            connect_timeout,
+            resume_token,
+            &ViewerConnectControl::default(),
+        )
+    }
+
+    pub fn connect_with_control(
+        ticket: &str,
+        otp: &str,
+        config: &NetConfig,
+        connect_timeout: Duration,
+        resume_token: Option<[u8; 32]>,
+        control: &ViewerConnectControl,
+    ) -> Result<Self, String> {
+        control.consent_pending.store(false, Ordering::Release);
         config.validate()?;
         let addr = parse_ticket(ticket)?;
         let runtime = new_runtime()?;
-        let endpoint = runtime.block_on(bind_endpoint(config.use_relay, config.secret_key))?;
+        let endpoint = runtime.block_on(async {
+            tokio::select! {
+                biased;
+                _ = viewer_cancelled(control) => Err("Conexión cancelada".to_owned()),
+                result = bind_endpoint(config.use_relay, config.secret_key) => result,
+            }
+        })?;
         let viewer_id = endpoint.id().to_string();
         let host_id = addr.id.to_string();
         let pake = PakeViewer::start(otp, &viewer_id, &host_id)?;
@@ -1510,133 +1572,168 @@ impl ViewerSession {
 
         let cfg = config.clone();
         let dial_ep = endpoint.clone();
-        let (conn, send_ctrl, mut recv_ctrl, input_send, negotiated) =
-            runtime.block_on(async move {
-                let conn = timeout(connect_timeout, dial_ep.connect(addr, ALPN))
-                    .await
-                    .map_err(|_| "Timeout conectando al host iroh".to_string())?
-                    .map_err(|e| format!("Conexión iroh fallida: {e}"))?;
-                let peer_id = conn.remote_id().to_string();
-                if peer_id != host_id {
-                    return Err("La identidad Ed25519 del host no coincide con el ticket".into());
-                }
-                let (mut send_ctrl, mut recv_ctrl) =
-                    timeout(Duration::from_secs(5), conn.open_bi())
-                        .await
-                        .map_err(|_| "Timeout abriendo canal de control".to_string())?
-                        .map_err(|e| format!("Error abriendo canal de control: {e}"))?;
-                let hello = ControlMessage::Hello {
-                    version: VERSION,
-                    codecs: cfg.codecs,
-                    max_width: cfg.max_width,
-                    max_height: cfg.max_height,
-                    max_fps: cfg.max_fps,
-                    bitrate_kbps: cfg.bitrate_kbps,
-                    requested_perms,
-                    pake_msg: viewer_pake_msg.clone(),
-                    peer_info: cfg.local_peer_info,
+        let handshake = async move {
+            let conn = timeout(connect_timeout, dial_ep.connect(addr, ALPN))
+                .await
+                .map_err(|_| "Timeout conectando al host iroh".to_string())?
+                .map_err(|e| format!("Conexión iroh fallida: {e}"))?;
+            let peer_id = conn.remote_id().to_string();
+            if peer_id != host_id {
+                return Err("La identidad Ed25519 del host no coincide con el ticket".into());
+            }
+            let (mut send_ctrl, mut recv_ctrl) = timeout(Duration::from_secs(5), conn.open_bi())
+                .await
+                .map_err(|_| "Timeout abriendo canal de control".to_string())?
+                .map_err(|e| format!("Error abriendo canal de control: {e}"))?;
+            let hello = ControlMessage::Hello {
+                version: VERSION,
+                codecs: cfg.codecs,
+                max_width: cfg.max_width,
+                max_height: cfg.max_height,
+                max_fps: cfg.max_fps,
+                bitrate_kbps: cfg.bitrate_kbps,
+                requested_perms,
+                pake_msg: viewer_pake_msg.clone(),
+                peer_info: cfg.local_peer_info,
+            };
+            write_control(&mut send_ctrl, &hello).await?;
+            let reply = timeout(
+                Duration::from_secs(5),
+                read_viewer_control(&conn, &mut recv_ctrl),
+            )
+            .await
+            .map_err(|_| "Timeout esperando respuesta de negociación".to_string())??;
+            let ControlMessage::Negotiated {
+                version,
+                codec,
+                width,
+                height,
+                fps,
+                bitrate_kbps,
+                granted_perms,
+                pake_msg: host_pake_msg,
+            } = reply
+            else {
+                return match reply {
+                    ControlMessage::Reject { message, code, .. } => {
+                        Err(format!("El host rechazó la sesión ({code}): {message}"))
+                    }
+                    other => Err(format!("Respuesta inesperada del host: {other:?}")),
                 };
-                write_control(&mut send_ctrl, &hello).await?;
-                let reply = timeout(Duration::from_secs(5), read_control(&mut recv_ctrl))
-                    .await
-                    .map_err(|_| "Timeout esperando respuesta de negociación".to_string())??;
-                let ControlMessage::Negotiated {
-                    version,
+            };
+            if version != VERSION {
+                return Err("Versión incompatible del host".into());
+            }
+            if (granted_perms & !requested_perms) != 0 {
+                return Err("El host intentó otorgar permisos no solicitados".into());
+            }
+            let (viewer_mac, expected_host_mac) = pake.finish(AuthTranscript {
+                version: VERSION,
+                viewer_id: &viewer_id,
+                host_id: &peer_id,
+                requested_perms,
+                granted_perms,
+                viewer_msg: &viewer_pake_msg,
+                host_msg: &host_pake_msg,
+            })?;
+            write_control(
+                &mut send_ctrl,
+                &ControlMessage::AuthConfirm { mac: viewer_mac },
+            )
+            .await?;
+            let host_confirm = timeout(
+                Duration::from_secs(5),
+                read_viewer_control(&conn, &mut recv_ctrl),
+            )
+            .await
+            .map_err(|_| "Timeout esperando confirmación PAKE del host".to_string())??;
+            match host_confirm {
+                ControlMessage::AuthConfirm { mac } => {
+                    if !verify_mac(&expected_host_mac, &mac) {
+                        conn.close(6u32.into(), b"host-auth-failed");
+                        return Err("La confirmación PAKE del host no coincide".into());
+                    }
+                }
+                ControlMessage::Reject { message, code, .. } => {
+                    return Err(format!("Autenticación rechazada ({code}): {message}"));
+                }
+                other => return Err(format!("Confirmación PAKE inesperada: {other:?}")),
+            }
+            let mut auth_ok = timeout(
+                Duration::from_secs(5),
+                read_viewer_control(&conn, &mut recv_ctrl),
+            )
+            .await
+            .map_err(|_| "Timeout esperando AuthOk".to_string())??;
+            if let ControlMessage::ResumeChallenge { nonce } = auth_ok {
+                let mac = resume_token
+                    .map(|tok| compute_resume_proof(&tok, &nonce, &expected_host_mac))
+                    .unwrap_or([0u8; 32]);
+                write_control(&mut send_ctrl, &ControlMessage::ResumeProof { mac }).await?;
+                auth_ok = timeout(
+                    Duration::from_secs(5),
+                    read_viewer_control(&conn, &mut recv_ctrl),
+                )
+                .await
+                .map_err(|_| "Timeout esperando resultado de reconexión".to_string())??;
+            }
+            if auth_ok == ControlMessage::ConsentPending {
+                control.consent_pending.store(true, Ordering::Release);
+                auth_ok = timeout(
+                    Duration::from_secs(75),
+                    read_viewer_control(&conn, &mut recv_ctrl),
+                )
+                .await
+                .map_err(|_| "Timeout esperando consentimiento del host".to_owned())??;
+            }
+            if auth_ok != ControlMessage::AuthOk {
+                return match auth_ok {
+                    ControlMessage::Reject { message, code, .. } => {
+                        Err(format!("Solicitud rechazada ({code}): {message}"))
+                    }
+                    _ => Err("El host no confirmó AuthOk".into()),
+                };
+            }
+
+            // Open dedicated high-priority reliable input stream after auth succeeds.
+            let input_stream = conn
+                .open_uni()
+                .await
+                .map_err(|e| format!("No se pudo abrir stream de input: {e}"))?;
+            let _ = input_stream.set_priority(10);
+
+            Ok::<_, String>((
+                conn,
+                send_ctrl,
+                recv_ctrl,
+                Some(Arc::new(tokio::sync::Mutex::new(input_stream))),
+                NegotiatedInfo {
                     codec,
                     width,
                     height,
                     fps,
                     bitrate_kbps,
-                    granted_perms,
-                    pake_msg: host_pake_msg,
-                } = reply
-                else {
-                    return match reply {
-                        ControlMessage::Reject { message, code, .. } => {
-                            Err(format!("El host rechazó la sesión ({code}): {message}"))
-                        }
-                        other => Err(format!("Respuesta inesperada del host: {other:?}")),
-                    };
-                };
-                if version != VERSION {
-                    return Err("Versión incompatible del host".into());
-                }
-                if (granted_perms & !requested_perms) != 0 {
-                    return Err("El host intentó otorgar permisos no solicitados".into());
-                }
-                let (viewer_mac, expected_host_mac) = pake.finish(AuthTranscript {
-                    version: VERSION,
-                    viewer_id: &viewer_id,
-                    host_id: &peer_id,
-                    requested_perms,
-                    granted_perms,
-                    viewer_msg: &viewer_pake_msg,
-                    host_msg: &host_pake_msg,
-                })?;
-                write_control(
-                    &mut send_ctrl,
-                    &ControlMessage::AuthConfirm { mac: viewer_mac },
-                )
-                .await?;
-                let host_confirm = timeout(Duration::from_secs(5), read_control(&mut recv_ctrl))
-                    .await
-                    .map_err(|_| "Timeout esperando confirmación PAKE del host".to_string())??;
-                match host_confirm {
-                    ControlMessage::AuthConfirm { mac } => {
-                        if !verify_mac(&expected_host_mac, &mac) {
-                            conn.close(6u32.into(), b"host-auth-failed");
-                            return Err("La confirmación PAKE del host no coincide".into());
-                        }
-                    }
-                    ControlMessage::Reject { message, code, .. } => {
-                        return Err(format!("Autenticación rechazada ({code}): {message}"));
-                    }
-                    other => return Err(format!("Confirmación PAKE inesperada: {other:?}")),
-                }
-                let mut auth_ok = timeout(Duration::from_secs(5), read_control(&mut recv_ctrl))
-                    .await
-                    .map_err(|_| "Timeout esperando AuthOk".to_string())??;
-                if let ControlMessage::ResumeChallenge { nonce } = auth_ok {
-                    let mac = resume_token
-                        .map(|tok| compute_resume_proof(&tok, &nonce, &expected_host_mac))
-                        .unwrap_or([0u8; 32]);
-                    write_control(&mut send_ctrl, &ControlMessage::ResumeProof { mac }).await?;
-                    auth_ok = timeout(Duration::from_secs(5), read_control(&mut recv_ctrl))
-                        .await
-                        .map_err(|_| "Timeout esperando resultado de reconexión".to_string())??;
-                }
-                if auth_ok == ControlMessage::ConsentPending {
-                    auth_ok = timeout(Duration::from_secs(75), read_control(&mut recv_ctrl))
-                        .await
-                        .map_err(|_| "Timeout esperando consentimiento del host".to_owned())??;
-                }
-                if auth_ok != ControlMessage::AuthOk {
-                    return Err("El host no confirmó AuthOk".into());
-                }
-
-                // Open dedicated high-priority reliable input stream after auth succeeds.
-                let input_stream = conn
-                    .open_uni()
-                    .await
-                    .map_err(|e| format!("No se pudo abrir stream de input: {e}"))?;
-                let _ = input_stream.set_priority(10);
-
-                Ok::<_, String>((
-                    conn,
-                    send_ctrl,
-                    recv_ctrl,
-                    Some(Arc::new(tokio::sync::Mutex::new(input_stream))),
-                    NegotiatedInfo {
-                        codec,
-                        width,
-                        height,
-                        fps,
-                        bitrate_kbps,
-                        granted_perms: bits_to_perms(granted_perms),
-                        peer_id,
-                    },
-                ))
-            })?;
+                    granted_perms: bits_to_perms(granted_perms),
+                    peer_id,
+                },
+            ))
+        };
+        let result = runtime.block_on(async {
+            tokio::select! {
+                biased;
+                _ = viewer_cancelled(control) => Err("Conexión cancelada".to_owned()),
+                result = handshake => result,
+            }
+        });
+        let (conn, send_ctrl, mut recv_ctrl, input_send, negotiated) = match result {
+            Ok(connected) => connected,
+            Err(error) => {
+                runtime.block_on(async {
+                    let _ = timeout(Duration::from_millis(500), endpoint.close()).await;
+                });
+                return Err(error);
+            }
+        };
 
         let counters = Arc::new(SharedCounters::default());
         let (video_tx, video_rx) = mpsc::channel(8);
@@ -2102,6 +2199,15 @@ impl FileSenderHandle {
         transfer_id: u64,
         source_path: &std::path::Path,
     ) -> Result<files::TransferSummary, String> {
+        self.send_file_with_progress(transfer_id, source_path, |_, _, _| {})
+    }
+
+    pub fn send_file_with_progress(
+        &self,
+        transfer_id: u64,
+        source_path: &std::path::Path,
+        progress: impl FnMut(&str, u64, u64) + Send,
+    ) -> Result<files::TransferSummary, String> {
         if !self.allowed {
             return Err("El host no otorgó permiso de archivos".into());
         }
@@ -2112,7 +2218,14 @@ impl FileSenderHandle {
                 .await
                 .map_err(|_| "Timeout abriendo canal de archivo".to_string())?
                 .map_err(|e| format!("No se pudo abrir canal de archivo: {e}"))?;
-            let summary = files::send_file_stream(&mut send, &mut recv, transfer_id, &path).await?;
+            let summary = files::send_file_stream_with_progress(
+                &mut send,
+                &mut recv,
+                transfer_id,
+                &path,
+                progress,
+            )
+            .await?;
             let _ = send.finish();
             Ok(summary)
         })
