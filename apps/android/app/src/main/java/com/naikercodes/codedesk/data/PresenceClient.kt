@@ -62,7 +62,7 @@ object PresenceClient {
         id.length == 9 && id != "000000000" && id.all { it in '0'..'9' }
 
     internal fun encodePresenceRequest(ids: List<String>): String =
-        ids.joinToString(prefix = "{\"ids\":[", postfix = "]}") { "\"$it\"" }
+        ids.joinToString(separator = ",", prefix = "{\"ids\":[", postfix = "]}") { "\"$it\"" }
 
     /**
      * Strictly parses `{"online":["123456789", ...]}` without relying on Android `org.json`

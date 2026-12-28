@@ -40,6 +40,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -53,6 +54,8 @@ import com.naikercodes.codedesk.session.KeySpec
 import com.naikercodes.codedesk.session.KeyboardBridge
 import com.naikercodes.codedesk.session.TouchMath
 import com.naikercodes.codedesk.session.VideoDecoder
+import com.naikercodes.codedesk.ui.theme.DarkPalette
+import com.naikercodes.codedesk.ui.theme.GeistMonoFontFamily
 import com.naikercodes.codedesk.ui.theme.LocalPalette
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
@@ -246,12 +249,12 @@ internal fun SessionScreen(ui: ConnectionUi, vm: ConnectionViewModel) {
         )
     }
 
-    val statusText = remember(ui.peerLabel, ui.rttMs, ui.fps, ui.videoWidth, ui.pathKind) {
+    val metricText = remember(ui.rttMs, ui.videoWidth, ui.pathKind) {
         when {
-            ui.videoWidth == 0 -> "${ui.peerLabel} · esperando video…"
-            ui.rttMs != null && ui.fps > 0 -> "${ui.peerLabel} · ${ui.rttMs} ms · ${ui.fps} FPS"
-            ui.rttMs != null -> "${ui.peerLabel} · ${ui.rttMs} ms"
-            else -> "${ui.peerLabel} · ${if (ui.pathKind == "relay") "relay" else "conectado"}"
+            ui.videoWidth == 0 -> "esperando video…"
+            ui.rttMs != null -> "${ui.rttMs} ms"
+            ui.pathKind == "relay" -> "relay"
+            else -> "conectado"
         }
     }
 
@@ -410,7 +413,7 @@ internal fun SessionScreen(ui: ConnectionUi, vm: ConnectionViewModel) {
                 )
                 Text(
                     if (ui.inputGranted) "Control habilitado" else "Modo Solo ver",
-                    color = Color(0xFFB5C4B9),
+                    color = DarkPalette.muted,
                     fontSize = 13.sp,
                     modifier = Modifier.padding(top = 4.dp),
                 )
@@ -426,7 +429,7 @@ internal fun SessionScreen(ui: ConnectionUi, vm: ConnectionViewModel) {
                 .clickable { pillTrigger++ },
         )
 
-        // Auto-hiding top latency pill.
+        // Auto-hiding top session pill: link dot, monitor icon, name, and latency.
         AnimatedVisibility(
             visible = pillVisible,
             enter = fadeIn(),
@@ -435,15 +438,36 @@ internal fun SessionScreen(ui: ConnectionUi, vm: ConnectionViewModel) {
         ) {
             Row(
                 Modifier
-                    .background(Color(0xCC080E0B), RoundedCornerShape(999.dp))
-                    .border(1.dp, p.outline, RoundedCornerShape(999.dp))
+                    .background(DarkPalette.bg.copy(alpha = 0.85f), RoundedCornerShape(999.dp))
+                    .border(1.dp, DarkPalette.outline, RoundedCornerShape(999.dp))
                     .clickable { pillTrigger++ }
                     .padding(horizontal = 14.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Box(Modifier.size(8.dp).background(p.accent, CircleShape))
-                Text(statusText, color = Color(0xFFF1F4EE), fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Box(Modifier.size(8.dp).background(DarkPalette.online, CircleShape))
+                Icon(
+                    Icons.Outlined.Monitor,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = DarkPalette.muted,
+                )
+                Text(
+                    ui.peerLabel,
+                    color = DarkPalette.text,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 220.dp),
+                )
+                Text(
+                    metricText,
+                    color = DarkPalette.muted,
+                    fontFamily = if (ui.rttMs != null && ui.videoWidth > 0) GeistMonoFontFamily else null,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                )
             }
         }
 
@@ -474,8 +498,8 @@ internal fun SessionScreen(ui: ConnectionUi, vm: ConnectionViewModel) {
                 Modifier
                     .align(Alignment.BottomStart)
                     .fillMaxWidth()
-                    .background(Color(0xEE0C1410))
-                    .border(BorderStroke(0.5.dp, p.outline))
+                    .background(DarkPalette.surface.copy(alpha = 0.94f))
+                    .border(BorderStroke(0.5.dp, DarkPalette.outline))
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -483,7 +507,7 @@ internal fun SessionScreen(ui: ConnectionUi, vm: ConnectionViewModel) {
             ) {
                 KeyboardBridge.toolbarKeys.forEach { spec ->
                     val held = spec.id in activeModifiers
-                    ExtraKeyChip(spec, held, p.accent, p.accentInk, p.outline) {
+                    ExtraKeyChip(spec, held, p.accent, p.accentInk, DarkPalette.outline) {
                         if (spec.modifier) {
                             val nextPressed = !held
                             vm.sendInput(KeyboardBridge.keyEvent(spec, nextPressed))
@@ -512,8 +536,8 @@ internal fun SessionScreen(ui: ConnectionUi, vm: ConnectionViewModel) {
                     .align(Alignment.BottomEnd)
                     .padding(end = 18.dp, bottom = if (keyboardOpen) 118.dp else 84.dp)
                     .widthIn(min = 210.dp)
-                    .background(Color(0xEE101A14), RoundedCornerShape(16.dp))
-                    .border(1.dp, p.outline, RoundedCornerShape(16.dp))
+                    .background(DarkPalette.surface.copy(alpha = 0.94f), RoundedCornerShape(16.dp))
+                    .border(1.dp, DarkPalette.outline, RoundedCornerShape(16.dp))
                     .padding(vertical = 6.dp),
             ) {
                 if (ui.inputGranted) {
@@ -576,7 +600,7 @@ internal fun SessionScreen(ui: ConnectionUi, vm: ConnectionViewModel) {
                         },
                     )
                 }
-                HorizontalDivider(color = p.outline, modifier = Modifier.padding(vertical = 4.dp))
+                HorizontalDivider(color = DarkPalette.outline, modifier = Modifier.padding(vertical = 4.dp))
                 SessionMenuItem(
                     icon = Icons.Outlined.CallEnd,
                     label = "Desconectar",
@@ -620,12 +644,12 @@ private fun ExtraKeyChip(
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(8.dp),
-        color = if (held) accent else Color(0xFF1A2820),
+        color = if (held) accent else DarkPalette.surfaceRaised,
         border = BorderStroke(1.dp, if (held) accent else outline),
     ) {
         Text(
             spec.label,
-            color = if (held) accentInk else Color(0xFFF1F4EE),
+            color = if (held) accentInk else DarkPalette.text,
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -637,7 +661,7 @@ private fun ExtraKeyChip(
 private fun SessionMenuItem(
     icon: ImageVector,
     label: String,
-    tint: Color = Color(0xFFF1F4EE),
+    tint: Color = DarkPalette.text,
     onClick: () -> Unit,
 ) {
     Row(
