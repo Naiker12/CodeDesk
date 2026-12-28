@@ -2,11 +2,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package com.naikercodes.codedesk.ui
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -19,26 +23,39 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.naikercodes.codedesk.ConnectionUi
 import com.naikercodes.codedesk.ConnectionViewModel
 import com.naikercodes.codedesk.data.RecentPc
 import com.naikercodes.codedesk.ui.theme.FieldShape
+import com.naikercodes.codedesk.ui.theme.GeistMonoFontFamily
 import com.naikercodes.codedesk.ui.theme.LocalPalette
+import kotlinx.coroutines.delay
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ConnectScreen(ui: ConnectionUi, vm: ConnectionViewModel) {
     val p = LocalPalette.current
     var visible by remember { mutableStateOf(false) }
+    var actionsTarget by remember { mutableStateOf<RecentPc?>(null) }
     var renameTarget by remember { mutableStateOf<RecentPc?>(null) }
     var aliasDraft by remember { mutableStateOf("") }
+
+    val recentsKey = remember(ui.recents) { ui.recents.map { it.server to it.id } }
+    LaunchedEffect(recentsKey) {
+        if (recentsKey.isEmpty()) return@LaunchedEffect
+        while (true) {
+            vm.refreshPresence()
+            delay(30_000L)
+        }
+    }
 
     Column(
         Modifier
@@ -55,6 +72,29 @@ internal fun ConnectScreen(ui: ConnectionUi, vm: ConnectionViewModel) {
             fontWeight = FontWeight.SemiBold,
             color = p.text,
         )
+        ui.infoBanner?.let { banner ->
+            Spacer(Modifier.height(14.dp))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, p.accent.copy(alpha = 0.55f), FieldShape)
+                    .background(p.surface, FieldShape)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Outlined.Wifi, null, Modifier.size(18.dp), tint = p.accent)
+                Text(
+                    banner,
+                    color = p.text,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                    modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
+                )
+                IconButton(onClick = vm::clearBanner, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Outlined.Close, "Cerrar aviso", Modifier.size(16.dp), tint = p.muted)
+                }
+            }
+        }
         Spacer(Modifier.height(26.dp))
         FieldLabel("ID del equipo")
         OutlinedTextField(
@@ -64,7 +104,7 @@ internal fun ConnectScreen(ui: ConnectionUi, vm: ConnectionViewModel) {
             singleLine = true,
             shape = FieldShape,
             placeholder = { Text("731 204 556", fontSize = 29.sp, color = p.muted.copy(alpha = 0.5f)) },
-            textStyle = TextStyle(fontSize = 30.sp, fontFamily = FontFamily.Monospace, color = p.text),
+            textStyle = TextStyle(fontSize = 30.sp, fontFamily = GeistMonoFontFamily, color = p.text),
             visualTransformation = DeviceIdTransformation,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
             colors = codeDeskFieldColors(),
@@ -124,7 +164,54 @@ internal fun ConnectScreen(ui: ConnectionUi, vm: ConnectionViewModel) {
         ) {
             Text("Conectar", fontSize = 21.sp, fontWeight = FontWeight.Medium)
         }
-        Spacer(Modifier.height(34.dp))
+        Spacer(Modifier.height(14.dp))
+        OutlinedButton(
+            onClick = vm::discoverLan,
+            enabled = !ui.discovering,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+            shape = FieldShape,
+            border = BorderStroke(1.dp, p.outline),
+        ) {
+            if (ui.discovering) {
+                CircularProgressIndicator(Modifier.size(18.dp), color = p.accent, strokeWidth = 2.dp)
+                Spacer(Modifier.width(10.dp))
+                Text("Buscando PC en Wi-Fi / LAN…", color = p.text, fontSize = 15.sp)
+            } else {
+                Icon(Icons.Outlined.WifiFind, null, Modifier.size(19.dp), tint = p.accent)
+                Spacer(Modifier.width(8.dp))
+                Text("Buscar PC en mi red", color = p.text, fontSize = 15.sp)
+            }
+        }
+        ui.discoveredPcs.forEach { pc ->
+            Spacer(Modifier.height(8.dp))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, p.accent.copy(alpha = 0.5f), FieldShape)
+                    .background(p.surface, FieldShape)
+                    .clickable { vm.selectDiscovered(pc) }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Outlined.DesktopWindows, null, Modifier.size(24.dp), tint = p.accent)
+                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                    val label = if (pc.id.isNotBlank()) "${pc.name} · ${formatId(pc.id)}" else pc.name
+                    Text(label, fontSize = 15.sp, color = p.text, fontWeight = FontWeight.Medium)
+                    Text(pc.url, fontSize = 12.sp, color = p.muted)
+                }
+                Icon(Icons.Outlined.ChevronRight, "Usar ${pc.name}", tint = p.accent)
+            }
+        }
+        ui.discoveryNote?.let { note ->
+            Text(
+                note,
+                color = p.muted,
+                fontSize = 13.sp,
+                lineHeight = 19.sp,
+                modifier = Modifier.padding(top = 10.dp),
+            )
+        }
+        Spacer(Modifier.height(28.dp))
         Text("Recientes", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = p.text)
         Spacer(Modifier.height(14.dp))
         if (ui.recents.isEmpty()) {
@@ -136,48 +223,65 @@ internal fun ConnectScreen(ui: ConnectionUi, vm: ConnectionViewModel) {
             )
         }
         ui.recents.forEach { pc ->
-            var menuOpen by remember { mutableStateOf(false) }
             val title = pc.alias.ifBlank { "PC · ${formatId(pc.id)}" }
             val subtitle = if (pc.alias.isNotBlank()) {
                 "${formatId(pc.id)} · ${if (pc.control) "Control" else "Solo ver"}"
             } else {
-                if (pc.control) "Control · Tocar para usar" else "Solo ver · Tocar para usar"
+                if (pc.control) "Control" else "Solo ver"
             }
+            val isOnline = ui.presence[pc.server to pc.id]
             HorizontalDivider(color = p.outline)
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .clickable { vm.select(pc) }
+                    .combinedClickable(
+                        onClick = { vm.select(pc) },
+                        onLongClick = { actionsTarget = pc },
+                        onLongClickLabel = "Renombrar o eliminar $title",
+                    )
                     .heightIn(min = 80.dp)
                     .padding(vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(Icons.Outlined.DesktopWindows, null, Modifier.size(28.dp), tint = p.muted)
                 Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-                    Text(title, fontSize = 18.sp, color = p.text, fontWeight = FontWeight.Medium)
-                    Text(subtitle, color = p.muted, fontSize = 14.sp, modifier = Modifier.padding(top = 3.dp))
+                    Text(
+                        title,
+                        fontSize = 18.sp,
+                        color = p.text,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        subtitle,
+                        color = p.muted,
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 3.dp),
+                    )
                 }
-                Box {
-                    IconButton(onClick = { menuOpen = true }) {
-                        Icon(Icons.Outlined.MoreVert, "Opciones de $title", tint = p.muted)
-                    }
-                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                        DropdownMenuItem(
-                            text = { Text("Renombrar") },
-                            leadingIcon = { Icon(Icons.Outlined.Edit, null) },
-                            onClick = {
-                                menuOpen = false
-                                aliasDraft = pc.alias
-                                renameTarget = pc
-                            },
+                if (isOnline != null) {
+                    Row(
+                        modifier = Modifier.padding(end = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            Modifier
+                                .size(7.dp)
+                                .background(
+                                    if (isOnline) p.online else p.muted.copy(alpha = 0.55f),
+                                    CircleShape,
+                                ),
                         )
-                        DropdownMenuItem(
-                            text = { Text("Eliminar", color = p.danger) },
-                            leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = p.danger) },
-                            onClick = {
-                                menuOpen = false
-                                vm.removeRecent(pc)
-                            },
+                        Text(
+                            if (isOnline) "En línea" else "Desconectado",
+                            color = if (isOnline) p.online else p.muted,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
                         )
                     }
                 }
@@ -185,6 +289,54 @@ internal fun ConnectScreen(ui: ConnectionUi, vm: ConnectionViewModel) {
             }
         }
         Spacer(Modifier.height(16.dp))
+    }
+
+    actionsTarget?.let { target ->
+        val title = target.alias.ifBlank { "PC · ${formatId(target.id)}" }
+        AlertDialog(
+            onDismissRequest = { actionsTarget = null },
+            containerColor = p.surface,
+            titleContentColor = p.text,
+            textContentColor = p.text,
+            title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                actionsTarget = null
+                                aliasDraft = target.alias
+                                renameTarget = target
+                            }
+                            .padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(Icons.Outlined.Edit, null, tint = p.text)
+                        Text("Renombrar", fontSize = 16.sp, color = p.text)
+                    }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                actionsTarget = null
+                                vm.removeRecent(target)
+                            }
+                            .padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(Icons.Outlined.Delete, null, tint = p.danger)
+                        Text("Eliminar", fontSize = 16.sp, color = p.danger)
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { actionsTarget = null }) { Text("Cancelar", color = p.muted) }
+            },
+        )
     }
 
     renameTarget?.let { target ->

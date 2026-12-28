@@ -277,6 +277,40 @@ pub fn lookup_id(base_url: &str, device_id: &str) -> Result<String, String> {
 
 pub const MAX_PRESENCE_IDS: usize = 50;
 
+/// Lightweight GET /health check bounded to 8 KiB and 3 seconds. Returns latency in ms.
+pub fn health_check(base_url: &str) -> Result<u32, String> {
+    let base = validate_http_base(base_url)?;
+    ensure_rustls_provider();
+    let base_err = base.clone();
+    let url = format!("{base}/health");
+    let started = std::time::Instant::now();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    let (status, resp) = rt.block_on(async move {
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(3))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|e| format!("No se pudo inicializar cliente HTTP/TLS: {e}"))?;
+        let res = timeout(Duration::from_secs(3), http.get(url).send())
+            .await
+            .map_err(|_| format!("Tiempo de espera agotado al conectar con {base_err}."))?
+            .map_err(|e| format_request_error(&base_err, &e))?;
+        read_bounded(res).await
+    })?;
+    if status != 200 {
+        return Err(format!("El servidor respondió con estado HTTP {status}."));
+    }
+    let val: serde_json::Value =
+        serde_json::from_str(&resp).map_err(|_| "Respuesta /health inválida.".to_string())?;
+    if val.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        return Err("El endpoint no parece ser un servidor CodeDesk rendezvous.".into());
+    }
+    Ok(started.elapsed().as_millis().min(u32::MAX as u128) as u32)
+}
+
 /// Checks which of the given 9-digit DeviceIds are currently registered in rendezvous.
 /// Never receives or returns tickets / IP addresses.
 pub fn check_presence(base_url: &str, ids: &[String]) -> Result<Vec<String>, String> {
@@ -444,5 +478,24 @@ mod tests {
             !err.contains("error sending request"),
             "raw reqwest leaked: {err}"
         );
+    }
+
+    #[test]
+    fn health_check_reports_ok_on_rendezvous_and_error_on_closed_port() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let registry = std::sync::Arc::new(codedesk_rendezvous::Registry::with_ttl(
+            Duration::from_secs(60),
+        ));
+        let listener = rt
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = rt.spawn(codedesk_rendezvous::serve_listener(listener, registry));
+        assert!(health_check(&url).is_ok());
+        server.abort();
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = closed.local_addr().unwrap();
+        drop(closed);
+        assert!(health_check(&format!("http://{addr}")).is_err());
     }
 }

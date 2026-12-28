@@ -37,6 +37,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
@@ -313,8 +314,18 @@ internal fun SessionScreen(ui: ConnectionUi, vm: ConnectionViewModel) {
                     true
                 },
         ) {
+            val videoModifier =
+                if (ui.videoWidth > 0 && ui.videoHeight > 0 && viewSize.height > 0) {
+                    val ratio = ui.videoWidth.toFloat() / ui.videoHeight
+                    val viewRatio = viewSize.width.toFloat() / viewSize.height
+                    Modifier
+                        .align(Alignment.Center)
+                        .aspectRatio(ratio, matchHeightConstraintsFirst = viewRatio > ratio)
+                } else {
+                    Modifier.fillMaxSize()
+                }
             AndroidView(
-                modifier = Modifier.fillMaxSize(),
+                modifier = videoModifier,
                 factory = { ctx ->
                     SurfaceView(ctx).apply {
                         keepScreenOn = true
@@ -364,11 +375,18 @@ internal fun SessionScreen(ui: ConnectionUi, vm: ConnectionViewModel) {
 
             // Subtle local cursor dot in Touchpad mode when control is granted.
             if (ui.inputGranted && ui.touchpadMode && viewSize.width > 0 && viewSize.height > 0) {
-                val cx = ((cursorNormX / TouchMath.MAX_NORM) * viewSize.width).roundToInt()
-                val cy = ((cursorNormY / TouchMath.MAX_NORM) * viewSize.height).roundToInt()
+                val (cx, cy) = TouchMath.normToView(
+                    cursorNormX,
+                    cursorNormY,
+                    viewSize.width.toFloat(),
+                    viewSize.height.toFloat(),
+                    ui.videoWidth,
+                    ui.videoHeight,
+                )
+                val halfDotPx = with(LocalDensity.current) { 8.dp.roundToPx() }
                 Box(
                     Modifier
-                        .offset { IntOffset(cx - 8, cy - 8) }
+                        .offset { IntOffset(cx.roundToInt() - halfDotPx, cy.roundToInt() - halfDotPx) }
                         .size(16.dp)
                         .background(p.accent.copy(alpha = 0.85f), CircleShape)
                         .border(2.dp, Color.Black.copy(alpha = 0.7f), CircleShape),

@@ -3,6 +3,7 @@
 
 import { Brand, Computer, Segments } from './components';
 import { UpdateButton } from '../features/updater/UpdateButton';
+import { LanPanel } from '../features/lan/LanPanel';
 import LocalPreview from '../features/local-preview/LocalPreview';
 import { OnboardingDialog } from '../features/onboarding/OnboardingDialog';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
@@ -34,6 +35,7 @@ import {
   Server,
   Settings2,
   ShieldCheck,
+  Smartphone,
   Square,
   Star,
   Sun,
@@ -46,7 +48,13 @@ import { ErrorBoundary } from '../shared/ui/error-boundary';
 import { IdCodeInput } from '../shared/ui/id-code-input';
 import { formatId } from '../shared/lib/utils';
 import { useStore, validateRemoteId, type Mode, type Page } from '../shared/lib/store';
-import { generateOtp, p2pClient, type P2pStatusDto, type PeerPermissionsDto } from '../shared/ipc/client';
+import {
+  generateOtp,
+  lanClient,
+  p2pClient,
+  type P2pStatusDto,
+  type PeerPermissionsDto,
+} from '../shared/ipc/client';
 import {
   useP2pSession,
   refreshP2pStatus,
@@ -100,6 +108,8 @@ export default function App() {
     toggleTheme,
     devices,
     server,
+    allowRelay,
+    setAllowRelay,
     onboardingDone,
     setOnboardingDone,
     storageHydrated,
@@ -116,13 +126,15 @@ export default function App() {
   const [palette, setPalette] = useState(false);
   const [query, setQuery] = useState('');
   const [help, setHelp] = useState(false);
+  const [lanOpen, setLanOpen] = useState(false);
   const [onboardingReplay, setOnboardingReplay] = useState(false);
   const [auditOpen, setAuditOpen] = useState(false);
   const [connectTarget, setConnectTarget] = useState<{ id: string; mode: Mode } | null>(null);
   const [connectOtp, setConnectOtp] = useState('');
   const [rendezvousUrl, setRendezvousUrl] = useState(server || 'http://127.0.0.1:21116');
   const [urlDirty, setUrlDirty] = useState(false);
-  const [relay, setRelay] = useState(false);
+  const relay = allowRelay;
+  const setRelay = setAllowRelay;
   const [connectCodec, setConnectCodec] = useState<'h264-hw' | 'h264'>('h264-hw');
   const [connectAudio, setConnectAudio] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -262,8 +274,13 @@ export default function App() {
     }
     setBusy(true);
     try {
+      const lan = await lanClient.getInfo().catch(() => null);
+      const effectiveUrl =
+        lan?.running && lan.localHostUrl && (!server || server === lan.url || rendezvousUrl === lan.url)
+          ? lan.localHostUrl
+          : rendezvousUrl;
       await startP2pHost({
-        codec: 'h264', deviceId: localId, rendezvousUrl, otp: hostOtp,
+        codec: 'h264', deviceId: localId, rendezvousUrl: effectiveUrl, otp: hostOtp,
         allowInput: false, allowClipboard: false, allowFiles: false, allowAudio: false,
         monitor: 1, relay,
       });
@@ -514,6 +531,17 @@ export default function App() {
                       {p2pPending ? 'Actualizando recepción…' : receptionLabel(p2pStatus)}
                     </span>
                     <span className="id-caption">Inicio comparte solo pantalla del monitor 1. Más permisos en «Configurar P2P».</span>
+                    <div className="lan-reception-row">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setLanOpen(true)}
+                      >
+                        <Smartphone size={14} />
+                        Conectar celular / LAN
+                      </Button>
+                    </div>
                     {p2pStatus.lastError && (() => {
                       const isRendezvousError =
                         /rendezvous|21116|\/v2\/challenge|error sending request/i.test(
@@ -915,6 +943,21 @@ export default function App() {
           setOnboardingDone(true);
         }}
       />
+
+      <Dialog
+        open={lanOpen}
+        onOpenChange={setLanOpen}
+        title="Conectar celular / Red local."
+        description="PC por cable Ethernet ↔ celular por Wi-Fi, Firewall local, QR y respaldo para otras redes."
+      >
+        <LanPanel
+          notify={setNotice}
+          onServerUrlApplied={url => {
+            setUrlDirty(false);
+            setRendezvousUrl(url);
+          }}
+        />
+      </Dialog>
 
       <Dialog
         open={!!connectTarget}

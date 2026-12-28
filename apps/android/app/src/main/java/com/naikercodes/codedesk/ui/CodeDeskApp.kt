@@ -3,15 +3,18 @@
 package com.naikercodes.codedesk.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.OffsetMapping
@@ -21,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.naikercodes.codedesk.ConnectionUi
 import com.naikercodes.codedesk.ConnectionViewModel
+import com.naikercodes.codedesk.R
 import com.naikercodes.codedesk.core.ConnectionPhase
 import com.naikercodes.codedesk.ui.theme.CodeDeskTheme
 import com.naikercodes.codedesk.ui.theme.LocalPalette
@@ -69,7 +73,11 @@ private fun Header(settings: Boolean, enabled: Boolean, onSettings: () -> Unit) 
         Modifier.fillMaxWidth().height(76.dp).padding(horizontal = 22.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.Outlined.Code, null, Modifier.size(32.dp), tint = p.muted)
+        Image(
+            painter = painterResource(R.drawable.ic_codedesk),
+            contentDescription = null,
+            modifier = Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)),
+        )
         Text(
             "CodeDesk",
             Modifier.weight(1f).padding(start = 12.dp),

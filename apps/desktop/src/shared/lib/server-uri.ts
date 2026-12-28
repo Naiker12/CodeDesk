@@ -40,3 +40,31 @@ export function parseServerUri(raw: string): string | null {
   if (!target) return null;
   return validateServerBaseUrl(target);
 }
+
+/**
+ * Encodes a pairing deep link (`codedesk://server?url=...&id=...`) for QR scanning.
+ * Intentionally never includes OTPs or credentials.
+ */
+export function encodePairingUri(baseUrl: string, deviceId?: string): string | null {
+  const clean = validateServerBaseUrl(baseUrl);
+  if (!clean) return null;
+  const params = new URLSearchParams({ url: clean });
+  if (deviceId) {
+    const digits = deviceId.replace(/\s/g, '');
+    if (/^[0-9]{9}$/.test(digits) && digits !== '000000000') {
+      params.set('id', digits);
+    }
+  }
+  return `codedesk://server?${params.toString()}`;
+}
+
+export function parsePairingUri(raw: string): { url: string; id: string | null } | null {
+  const url = parseServerUri(raw);
+  if (!url) return null;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('codedesk://server?')) return { url, id: null };
+  const params = new URLSearchParams(trimmed.slice('codedesk://server?'.length));
+  const rawId = params.get('id')?.replace(/\s/g, '') ?? '';
+  const id = /^[0-9]{9}$/.test(rawId) && rawId !== '000000000' ? rawId : null;
+  return { url, id };
+}

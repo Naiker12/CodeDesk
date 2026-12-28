@@ -1,0 +1,183 @@
+/* Copyright (c) 2026 Naiker Codes */
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
+.lan-panel {
+  display: grid;
+  gap: 14px;
+}
+
+.lan-status-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--input);
+}
+
+.lan-status-bar[data-active='true'] {
+  border-color: var(--green);
+}
+
+.lan-status-copy {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.lan-status-copy strong {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13.5px;
+  color: var(--text);
+}
+
+.lan-status-copy span,
+.lan-status-copy code {
+  font-size: 12px;
+  color: var(--muted);
+  word-break: break-all;
+}
+
+.lan-controls-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 110px;
+  gap: 10px;
+}
+
+.lan-controls-grid label {
+  display: grid;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text);
+}
+
+.lan-controls-grid select,
+.lan-controls-grid input {
+  min-height: 38px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--input);
+  color: var(--text);
+  font-size: 13px;
+}
+
+.lan-alert {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 9px;
+  border: 1px solid #d4941e;
+  background: color-mix(in srgb, #d4941e 10%, var(--panel));
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+.lan-alert[data-kind='ok'] {
+  border-color: var(--green);
+  background: color-mix(in srgb, var(--green) 10%, var(--panel));
+}
+
+.lan-alert-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+}
+
+.lan-alert-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.lan-command {
+  margin: 0;
+  padding: 9px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-all;
+  color: var(--muted);
+}
+
+.lan-qr-card {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--panel-raised);
+}
+
+.lan-qr-svg {
+  border-radius: 8px;
+  flex-shrink: 0;
+  box-shadow: 0 2px 10px rgb(0 0 0 / 18%);
+}
+
+.lan-qr-copy {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.lan-qr-copy strong {
+  font-size: 13.5px;
+  color: var(--text);
+}
+
+.lan-qr-copy p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.lan-qr-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.lan-tips {
+  display: grid;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.lan-tips strong {
+  color: var(--text);
+}
+
+.lan-reception-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 4px;
+}
+
+@media (max-width: 620px) {
+  .lan-controls-grid {
+    grid-template-columns: 1fr;
+  }
+  .lan-qr-card {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}

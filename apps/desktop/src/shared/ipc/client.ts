@@ -83,6 +83,63 @@ export function requireDesktopMessage(): string {
   return 'Esta acción requiere la app de escritorio (npm run desktop).';
 }
 
+export interface LanAdapterDto {
+  alias: string;
+  description: string;
+  kind: 'ethernet' | 'wifi' | 'virtual' | 'other' | string;
+  ip: string;
+  profile: 'private' | 'public' | 'domain' | 'unknown' | string;
+  hasGateway: boolean;
+}
+
+export interface LanInfoDto {
+  running: boolean;
+  bindIp: string | null;
+  port: number;
+  discoveryPort: number;
+  url: string | null;
+  localHostUrl: string | null;
+  discoveryRunning: boolean;
+  lastError: string | null;
+  adapters: LanAdapterDto[];
+  firewallReady: boolean;
+  firewallCommand: string;
+  hasPublicAdapter: boolean;
+  platformSupportsFirewall: boolean;
+}
+
+export const lanClient = {
+  isAvailable(): boolean {
+    return isTauri();
+  },
+  async getInfo(): Promise<LanInfoDto | null> {
+    if (!isTauri()) return null;
+    return invoke<LanInfoDto>('get_lan_info');
+  },
+  async start(params: {
+    bindIp: string;
+    port?: number;
+    alias?: string;
+    deviceId?: string;
+    relay?: boolean;
+  }): Promise<LanInfoDto> {
+    if (!isTauri()) throw new Error(requireDesktopMessage());
+    return invoke<LanInfoDto>('start_lan_server', { ...params });
+  },
+  async stop(): Promise<LanInfoDto> {
+    if (!isTauri()) throw new Error(requireDesktopMessage());
+    return invoke<LanInfoDto>('stop_lan_server');
+  },
+  async updateMeta(params: { alias: string; deviceId: string; relay: boolean }): Promise<void> {
+    if (!isTauri()) return;
+    await invoke('update_lan_meta', { ...params });
+  },
+  async allowFirewall(port?: number): Promise<LanInfoDto> {
+    if (!isTauri()) throw new Error(requireDesktopMessage());
+    return invoke<LanInfoDto>('allow_lan_firewall', { port: port ?? null });
+  },
+};
+
 export const p2pClient = {
   isAvailable(): boolean {
     return isTauri();

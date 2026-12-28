@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package com.naikercodes.codedesk
 
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.os.Bundle
 import android.view.WindowManager
@@ -24,6 +25,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        viewModel.handleDeepLink(intent?.dataString)
         setContent {
             val ui by viewModel.ui.collectAsStateWithLifecycle()
             val inSession = ui.phase == ConnectionPhase.CONNECTED
@@ -43,6 +45,17 @@ class MainActivity : ComponentActivity() {
             }
             CodeDeskApp(ui, viewModel)
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        viewModel.handleDeepLink(intent.dataString)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        viewModel.refreshPresence()
     }
 
     override fun onStop() {

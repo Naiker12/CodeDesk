@@ -38,6 +38,15 @@ data class ConnectionUi(
     val pathKind: String = "unknown",
     val fps: Int = 0,
     val recents: List<RecentPc> = emptyList(),
+    val networkKind: NetworkKind = NetworkKind.OTHER,
+    val discovering: Boolean = false,
+    val discoveredPcs: List<DiscoveredPc> = emptyList(),
+    val discoveryNote: String? = null,
+    val probing: Boolean = false,
+    val probeResult: String? = null,
+    val probeOk: Boolean? = null,
+    val infoBanner: String? = null,
+    val presence: Map<Pair<String, String>, Boolean> = emptyMap(),
 )
 
 class ConnectionViewModel(application: Application) : AndroidViewModel(application) {
@@ -51,12 +60,21 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
             darkTheme = preferences.darkTheme,
             touchpadMode = preferences.touchpadMode,
             recents = preferences.recents(),
+            networkKind = LanDiscovery.currentNetworkKind(application),
         ),
     )
     val ui = state.asStateFlow()
     private var job: Job? = null
+    private var presenceJob: Job? = null
+    private var lastPresenceRefreshMs = 0L
     @Volatile
     private var active: MobileConnection? = null
+
+    init {
+        if (state.value.recents.isNotEmpty()) {
+            refreshPresence(force = true)
+        }
+    }
 
     fun currentConnection(): MobileConnection? = active
 
@@ -70,7 +88,176 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
 
     fun mode(control: Boolean) { state.update { it.copy(control = control) } }
 
-    fun settings(open: Boolean) { state.update { it.copy(settings = open, inlineError = null) } }
+    fun settings(open: Boolean) {
+        val kind = LanDiscovery.currentNetworkKind(getApplication())
+        state.update {
+            it.copy(
+                settings = open,
+                inlineError = null,
+                probeResult = if (open) it.probeResult else null,
+                probeOk = if (open) it.probeOk else null,
+                networkKind = kind,
+            )
+        }
+    }
+
+    fun clearBanner() {
+        state.update { it.copy(infoBanner = null) }
+    }
+
+    fun handleDeepLink(rawUri: String?) {
+        if (rawUri.isNullOrBlank()) return
+        val parsed = LanDiscovery.parsePairingInput(rawUri) ?: return
+        if (!LanDiscovery.isAllowedServerUrl(parsed.url, BuildConfig.DEBUG)) {
+            state.update {
+                it.copy(
+                    inlineError = "Este enlace usa HTTP fuera de una red privada. Usa HTTPS para Internet.",
+                    settings = true,
+                )
+            }
+            return
+        }
+        preferences.server = parsed.url
+        val msg = if (parsed.id != null) {
+            "PC vinculado desde enlace: ${parsed.id.chunked(3).joinToString(" ")}. Escribe la contraseña OTP que muestra tu PC."
+        } else {
+            "Servidor actualizado desde enlace: ${parsed.url}"
+        }
+        state.update {
+            it.copy(
+                server = parsed.url,
+                id = parsed.id ?: it.id,
+                password = "",
+                settings = false,
+                failure = null,
+                error = null,
+                inlineError = null,
+                infoBanner = msg,
+                networkKind = LanDiscovery.currentNetworkKind(getApplication()),
+            )
+        }
+    }
+
+    fun discoverLan() {
+        if (state.value.discovering) return
+        val kind = LanDiscovery.currentNetworkKind(getApplication())
+        if (kind == NetworkKind.NONE) {
+            state.update {
+                it.copy(
+                    networkKind = kind,
+                    discoveredPcs = emptyList(),
+                    discoveryNote = "Sin conexión de red. Conecta tu celular al Wi-Fi del mismo router que el PC.",
+                )
+            }
+            return
+        }
+        if (kind == NetworkKind.CELLULAR) {
+            state.update {
+                it.copy(
+                    networkKind = kind,
+                    discoveredPcs = emptyList(),
+                    discoveryNote = "Estás en datos móviles. La búsqueda local solo funciona en Wi-Fi; usa un servidor HTTPS y activa Relay en ambos equipos.",
+                )
+            }
+            return
+        }
+        state.update {
+            it.copy(
+                networkKind = kind,
+                discovering = true,
+                discoveryNote = null,
+                discoveredPcs = emptyList(),
+            )
+        }
+        viewModelScope.launch {
+            val found = withContext(Dispatchers.IO) { LanDiscovery.discoverLanPcs(1800) }
+            state.update {
+                it.copy(
+                    discovering = false,
+                    discoveredPcs = found,
+                    discoveryNote = if (found.isEmpty()) {
+                        "No se encontró ningún PC en esta red. En CodeDesk (PC) activa «Servidor local (LAN)», permite el Firewall local y verifica que el celular y el PC estén en el mismo router."
+                    } else {
+                        null
+                    },
+                )
+            }
+        }
+    }
+
+    fun selectDiscovered(pc: DiscoveredPc) {
+        preferences.server = pc.url
+        val relayHint = if (pc.relay && !state.value.relay) " El PC sugiere activar Relay en Ajustes." else ""
+        state.update {
+            it.copy(
+                server = pc.url,
+                id = if (pc.id.length == 9) pc.id else it.id,
+                password = "",
+                settings = false,
+                inlineError = null,
+                failure = null,
+                error = null,
+                infoBanner = "PC seleccionado: ${pc.name}. Escribe la contraseña OTP que muestra tu PC.$relayHint",
+            )
+        }
+    }
+
+    fun probeRendezvous(rawServer: String) {
+        if (state.value.probing) return
+        val kind = LanDiscovery.currentNetworkKind(getApplication())
+        val parsed = LanDiscovery.parsePairingInput(rawServer)
+        if (parsed == null) {
+            state.update {
+                it.copy(
+                    networkKind = kind,
+                    probeOk = false,
+                    probeResult = "Dirección inválida. Usa http(s)://host:puerto o codedesk://server?url=…",
+                )
+            }
+            return
+        }
+        if (LanDiscovery.isLoopbackHost(parsed.url)) {
+            state.update {
+                it.copy(
+                    networkKind = kind,
+                    probeOk = false,
+                    probeResult = "127.0.0.1 apunta al propio teléfono. Para Wi-Fi usa la IP de tu PC (ej. http://192.168.1.212:21116).",
+                )
+            }
+            return
+        }
+        state.update { it.copy(networkKind = kind, probing = true, probeOk = null, probeResult = null) }
+        viewModelScope.launch {
+            val probe = withContext(Dispatchers.IO) {
+                runCatching {
+                    checkNative()
+                    probeServer(parsed.url)
+                }.getOrNull()
+            }
+            state.update {
+                if (probe == null) {
+                    it.copy(
+                        probing = false,
+                        probeOk = false,
+                        probeResult = "No se pudo cargar el núcleo Android.",
+                    )
+                } else {
+                    val extra = if (!probe.ok && kind == NetworkKind.CELLULAR && LanDiscovery.isPrivateIpv4Host(parsed.url)) {
+                        " Estás en datos móviles: una IP LAN solo responde desde el Wi-Fi de casa."
+                    } else if (!probe.ok && LanDiscovery.isPrivateIpv4Host(parsed.url)) {
+                        " Verifica que «Servidor LAN» esté encendido y que el Firewall de Windows permita red local."
+                    } else {
+                        ""
+                    }
+                    it.copy(
+                        probing = false,
+                        probeOk = probe.ok,
+                        probeResult = probe.detail + extra,
+                    )
+                }
+            }
+        }
+    }
 
     fun toggleTouchpadMode() {
         val next = !state.value.touchpadMode
@@ -94,14 +281,23 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
         touchpadMode: Boolean,
     ) {
         try {
-            val normalized = if (server.isBlank()) {
+            val parsed = if (server.isBlank()) null else LanDiscovery.parsePairingInput(server)
+            if (server.isNotBlank() && parsed == null) {
+                state.update {
+                    it.copy(inlineError = "Escribe una URL válida (http(s)://host:puerto) o un enlace codedesk://server?url=…")
+                }
+                return
+            }
+            val normalized = if (parsed == null) {
                 ""
             } else {
                 checkNative()
-                normalizeConnectionTarget("123456789", server).rendezvousUrl
+                normalizeConnectionTarget("123456789", parsed.url).rendezvousUrl
             }
-            if (normalized.isNotEmpty() && !BuildConfig.DEBUG && !normalized.startsWith("https://")) {
-                state.update { it.copy(inlineError = "Usa HTTPS en esta versión de la aplicación.") }
+            if (normalized.isNotEmpty() && !LanDiscovery.isAllowedServerUrl(normalized, BuildConfig.DEBUG)) {
+                state.update {
+                    it.copy(inlineError = "Para Internet usa HTTPS. HTTP solo se permite en IPs de red privada (192.168.x.x, 10.x.x.x, 172.16-31.x.x).")
+                }
                 return
             }
             preferences.server = normalized
@@ -112,12 +308,20 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
             state.update {
                 it.copy(
                     server = normalized,
+                    id = parsed?.id ?: it.id,
                     relay = relay,
                     quality = quality,
                     darkTheme = darkTheme,
                     touchpadMode = touchpadMode,
                     settings = false,
                     inlineError = null,
+                    probeResult = null,
+                    probeOk = null,
+                    infoBanner = if (parsed?.id != null) {
+                        "PC vinculado: ${parsed.id.chunked(3).joinToString(" ")}. Escribe la contraseña OTP."
+                    } else {
+                        it.infoBanner
+                    },
                 )
             }
         } catch (_: Exception) {
@@ -151,7 +355,50 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
 
     fun removeRecent(pc: RecentPc) {
         preferences.removeRecent(pc.id, pc.server)
-        state.update { it.copy(recents = preferences.recents()) }
+        state.update {
+            it.copy(
+                recents = preferences.recents(),
+                presence = it.presence - (pc.server to pc.id),
+            )
+        }
+    }
+
+    fun refreshPresence(force: Boolean = false) {
+        val current = state.value
+        if (current.phase != null) return
+        val recents = current.recents
+        if (recents.isEmpty()) {
+            if (current.presence.isNotEmpty()) state.update { it.copy(presence = emptyMap()) }
+            return
+        }
+        val now = System.currentTimeMillis()
+        if (!force && (presenceJob?.isActive == true || now - lastPresenceRefreshMs < 3_000L)) return
+        lastPresenceRefreshMs = now
+        presenceJob?.cancel()
+        val grouped = recents.groupBy({ it.server }, { it.id })
+        presenceJob = viewModelScope.launch {
+            val updates = withContext(Dispatchers.IO) {
+                grouped.map { (server, ids) ->
+                    server to PresenceClient.checkPresence(server, ids)
+                }
+            }
+            if (!isActive) return@launch
+            state.update { uiState ->
+                val validKeys = uiState.recents.mapTo(HashSet()) { it.server to it.id }
+                val next = uiState.presence.filterKeys { it in validKeys }.toMutableMap()
+                for ((server, result) in updates) {
+                    if (result == null) {
+                        next.keys.removeAll { it.first == server }
+                    } else {
+                        for ((id, online) in result) {
+                            val key = server to id
+                            if (key in validKeys) next[key] = online
+                        }
+                    }
+                }
+                uiState.copy(presence = next)
+            }
+        }
     }
 
     fun sendInput(input: MobileInput) {
@@ -184,14 +431,25 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
     fun connect() {
         if (job?.isActive == true) return
         val form = state.value
+        val networkKind = LanDiscovery.currentNetworkKind(getApplication())
         if (form.server.isBlank()) {
             state.update {
-                it.copy(settings = true, inlineError = "Configura el servidor rendezvous de tu PC para continuar.")
+                it.copy(
+                    networkKind = networkKind,
+                    settings = true,
+                    inlineError = "Configura el servidor rendezvous de tu PC o usa «Buscar PC en mi red».",
+                )
             }
             return
         }
-        if (!BuildConfig.DEBUG && !form.server.startsWith("https://")) {
-            state.update { it.copy(settings = true, inlineError = "Usa HTTPS en esta versión de la aplicación.") }
+        if (!LanDiscovery.isAllowedServerUrl(form.server, BuildConfig.DEBUG)) {
+            state.update {
+                it.copy(
+                    networkKind = networkKind,
+                    settings = true,
+                    inlineError = "Para Internet usa HTTPS. HTTP solo se permite en una red local privada.",
+                )
+            }
             return
         }
         if (form.id.length != 9 || form.id == "000000000") {

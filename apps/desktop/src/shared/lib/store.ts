@@ -64,6 +64,8 @@ interface State {
   setQuality: (value: string) => void;
   server: string;
   setServer: (value: string) => void;
+  allowRelay: boolean;
+  setAllowRelay: (enabled: boolean) => void;
   windowsNotifications: boolean;
   setWindowsNotifications: (enabled: boolean) => void;
   inAppToasts: boolean;
@@ -124,6 +126,13 @@ export const useStore = create<State>()(
         set({ server });
         void storageClient.setSetting('server', server).catch(reportDbError);
       },
+      allowRelay: false,
+      setAllowRelay: enabled => {
+        set({ allowRelay: enabled });
+        void storageClient
+          .setSetting('allow_relay', enabled ? 'true' : 'false')
+          .catch(reportDbError);
+      },
       windowsNotifications: true,
       setWindowsNotifications: enabled => {
         set({ windowsNotifications: enabled });
@@ -169,6 +178,7 @@ export const useStore = create<State>()(
             alias,
             quality,
             server,
+            allowRelaySaved,
             onboarded,
             winNotify,
             appToasts,
@@ -180,6 +190,7 @@ export const useStore = create<State>()(
             storageClient.getSetting('alias'),
             storageClient.getSetting('quality'),
             storageClient.getSetting('server'),
+            storageClient.getSetting('allow_relay'),
             storageClient.getSetting('onboarding_done_v1'),
             storageClient.getSetting('windows_notifications'),
             storageClient.getSetting('in_app_toasts'),
@@ -199,6 +210,7 @@ export const useStore = create<State>()(
             alias: alias && alias.trim() ? alias : s.alias,
             quality: quality && VALID_QUALITIES.has(quality) ? quality : s.quality,
             server: server !== null ? server : s.server,
+            allowRelay: allowRelaySaved === 'true',
             windowsNotifications,
             inAppToasts: appToasts !== 'false',
             onboardingDone: onboarded === 'true' ? true : s.onboardingDone,
@@ -222,6 +234,7 @@ export const useStore = create<State>()(
         alias,
         quality,
         server,
+        allowRelay,
         windowsNotifications,
         inAppToasts,
         onboardingDone,
@@ -233,6 +246,7 @@ export const useStore = create<State>()(
         alias,
         quality,
         server,
+        allowRelay,
         windowsNotifications,
         inAppToasts,
         onboardingDone,

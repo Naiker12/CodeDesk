@@ -47,6 +47,30 @@ pub struct ConnectionTarget {
     pub rendezvous_url: String,
 }
 
+#[derive(Debug, uniffi::Record)]
+pub struct ServerProbe {
+    pub ok: bool,
+    pub latency_ms: Option<u32>,
+    pub detail: String,
+}
+
+/// Checks GET /health via the same rustls-platform-verifier client used for P2P lookup.
+#[uniffi::export]
+pub fn probe_server(rendezvous_url: String) -> ServerProbe {
+    match codedesk_infra_net::rendezvous::health_check(&rendezvous_url) {
+        Ok(ms) => ServerProbe {
+            ok: true,
+            latency_ms: Some(ms),
+            detail: format!("Servidor activo ({ms} ms)"),
+        },
+        Err(detail) => ServerProbe {
+            ok: false,
+            latency_ms: None,
+            detail,
+        },
+    }
+}
+
 /// Reuses the desktop domain and transport validators. Does not contact a server.
 /// Kotlin receives typed errors instead of a Rust panic or an ambiguous string.
 #[uniffi::export]

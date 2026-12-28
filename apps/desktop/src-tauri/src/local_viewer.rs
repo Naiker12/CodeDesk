@@ -246,7 +246,7 @@ impl ViewerProcess {
     }
 }
 
-fn sibling_viewer_exe() -> Result<PathBuf, String> {
+pub(crate) fn sibling_viewer_exe() -> Result<PathBuf, String> {
     let directory = std::env::current_exe()
         .map_err(|e| e.to_string())?
         .parent()
@@ -265,7 +265,7 @@ fn sibling_viewer_exe() -> Result<PathBuf, String> {
     Err("Compila el viewer con npm run viewer:build o inicia con npm run desktop.".into())
 }
 
-fn hide_console(command: &mut Command) {
+pub(crate) fn hide_console(command: &mut Command) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

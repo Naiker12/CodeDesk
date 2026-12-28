@@ -15,7 +15,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -24,6 +23,7 @@ import com.naikercodes.codedesk.ConnectionUi
 import com.naikercodes.codedesk.ConnectionViewModel
 import com.naikercodes.codedesk.core.ConnectionPhase
 import com.naikercodes.codedesk.ui.theme.FieldShape
+import com.naikercodes.codedesk.ui.theme.GeistMonoFontFamily
 import com.naikercodes.codedesk.ui.theme.LocalPalette
 
 @Composable
@@ -76,7 +76,7 @@ internal fun WaitingScreen(ui: ConnectionUi, vm: ConnectionViewModel) {
         Text(
             formatId(ui.id),
             color = p.muted,
-            fontFamily = FontFamily.Monospace,
+            fontFamily = GeistMonoFontFamily,
             fontSize = 24.sp,
             modifier = Modifier.padding(top = 14.dp, bottom = 10.dp),
         )

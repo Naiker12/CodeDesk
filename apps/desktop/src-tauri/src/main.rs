@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Naiker Codes
 // SPDX-License-Identifier: AGPL-3.0-only
 
+mod lan_bridge;
 mod local_viewer;
 mod notifications;
 mod p2p_status;
@@ -28,6 +29,9 @@ fn main() {
                 .as_deref()
                 != Some("false");
             app.manage(storage::LocalStorage::new(db));
+            app.manage(lan_bridge::LanState::new(
+                data_dir.join("lan-rendezvous.sqlite"),
+            ));
             app.manage(local_viewer::ViewerProcess::with_config(
                 data_dir.join("device.key"),
                 windows_notifications,
@@ -47,6 +51,11 @@ fn main() {
             local_viewer::notify_windows,
             local_viewer::stop_p2p_processes,
             local_viewer::stop_all_for_update,
+            lan_bridge::get_lan_info,
+            lan_bridge::start_lan_server,
+            lan_bridge::stop_lan_server,
+            lan_bridge::update_lan_meta,
+            lan_bridge::allow_lan_firewall,
             storage::db_list_contacts,
             storage::db_upsert_contact,
             storage::db_delete_contact,

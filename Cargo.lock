@@ -796,12 +796,14 @@ dependencies = [
  "codedesk-application",
  "codedesk-domain",
  "codedesk-infra-storage",
+ "codedesk-rendezvous",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-process",
  "tauri-plugin-updater",
+ "tokio",
  "windows 0.62.2",
 ]
 
