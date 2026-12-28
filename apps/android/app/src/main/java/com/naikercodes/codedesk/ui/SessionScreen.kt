@@ -148,8 +148,8 @@ internal fun SessionScreen(ui: ConnectionUi, vm: ConnectionViewModel) {
                         cursorNormY = ny.toFloat()
                         vm.sendInput(MobileInput.PointerMoveNorm(nx, ny))
                     }
-                    vm.sendInput(MobileInput.PointerButton(MobilePointerButton.Left, true))
-                    vm.sendInput(MobileInput.PointerButton(MobilePointerButton.Left, false))
+                    vm.sendInput(MobileInput.PointerButton(MobilePointerButton.LEFT, true))
+                    vm.sendInput(MobileInput.PointerButton(MobilePointerButton.LEFT, false))
                     return true
                 }
 
@@ -165,8 +165,8 @@ internal fun SessionScreen(ui: ConnectionUi, vm: ConnectionViewModel) {
                         cursorNormY = ny.toFloat()
                         vm.sendInput(MobileInput.PointerMoveNorm(nx, ny))
                     }
-                    vm.sendInput(MobileInput.PointerButton(MobilePointerButton.Right, true))
-                    vm.sendInput(MobileInput.PointerButton(MobilePointerButton.Right, false))
+                    vm.sendInput(MobileInput.PointerButton(MobilePointerButton.RIGHT, true))
+                    vm.sendInput(MobileInput.PointerButton(MobilePointerButton.RIGHT, false))
                 }
 
                 override fun onDoubleTapEvent(e: MotionEvent): Boolean {
@@ -184,11 +184,11 @@ internal fun SessionScreen(ui: ConnectionUi, vm: ConnectionViewModel) {
                                 vm.sendInput(MobileInput.PointerMoveNorm(nx, ny))
                             }
                             isDraggingLeft = true
-                            vm.sendInput(MobileInput.PointerButton(MobilePointerButton.Left, true))
+                            vm.sendInput(MobileInput.PointerButton(MobilePointerButton.LEFT, true))
                         }
                         MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                             if (isDraggingLeft) {
-                                vm.sendInput(MobileInput.PointerButton(MobilePointerButton.Left, false))
+                                vm.sendInput(MobileInput.PointerButton(MobilePointerButton.LEFT, false))
                                 isDraggingLeft = false
                             }
                         }
@@ -298,13 +298,13 @@ internal fun SessionScreen(ui: ConnectionUi, vm: ConnectionViewModel) {
                         MotionEvent.ACTION_POINTER_UP -> if (event.pointerCount == 2) {
                             val elapsed = System.currentTimeMillis() - twoFingerStart
                             if (!twoFingerMoved && elapsed in 1..300 && latestUi.inputGranted) {
-                                vm.sendInput(MobileInput.PointerButton(MobilePointerButton.Right, true))
-                                vm.sendInput(MobileInput.PointerButton(MobilePointerButton.Right, false))
+                                vm.sendInput(MobileInput.PointerButton(MobilePointerButton.RIGHT, true))
+                                vm.sendInput(MobileInput.PointerButton(MobilePointerButton.RIGHT, false))
                             }
                         }
                         MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                             if (isDraggingLeft) {
-                                vm.sendInput(MobileInput.PointerButton(MobilePointerButton.Left, false))
+                                vm.sendInput(MobileInput.PointerButton(MobilePointerButton.LEFT, false))
                                 isDraggingLeft = false
                             }
                         }
