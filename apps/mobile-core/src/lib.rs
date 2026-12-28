@@ -33,12 +33,12 @@ pub fn core_build_info() -> CoreBuildInfo {
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum MobileCoreError {
-    #[error("{message}")]
-    InvalidDeviceId { message: String },
-    #[error("{message}")]
-    InvalidServer { message: String },
-    #[error("{message}")]
-    InvalidRequest { message: String },
+    #[error("{detail}")]
+    InvalidDeviceId { detail: String },
+    #[error("{detail}")]
+    InvalidServer { detail: String },
+    #[error("{detail}")]
+    InvalidRequest { detail: String },
 }
 
 #[derive(Debug, uniffi::Record)]
@@ -56,11 +56,11 @@ pub fn normalize_connection_target(
 ) -> Result<ConnectionTarget, MobileCoreError> {
     let id = codedesk_domain::DeviceId::parse(&device_id).map_err(|error| {
         MobileCoreError::InvalidDeviceId {
-            message: error.to_string(),
+            detail: error.to_string(),
         }
     })?;
     let url = codedesk_infra_net::rendezvous::validate_http_base(&rendezvous_url)
-        .map_err(|message| MobileCoreError::InvalidServer { message })?;
+        .map_err(|detail| MobileCoreError::InvalidServer { detail })?;
     Ok(ConnectionTarget {
         device_id: id.as_str().to_owned(),
         rendezvous_url: url,

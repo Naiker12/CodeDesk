@@ -109,9 +109,9 @@ pub fn start_connection(
 ) -> Result<Arc<MobileConnection>, MobileCoreError> {
     let target =
         normalize_connection_target(request.device_id.clone(), request.rendezvous_url.clone())?;
-    let password = codedesk_infra_crypto::normalize_otp(&request.password).map_err(|message| {
+    let password = codedesk_infra_crypto::normalize_otp(&request.password).map_err(|detail| {
         MobileCoreError::InvalidRequest {
-            message: message.into(),
+            detail: detail.into(),
         }
     })?;
     request.password.clear();
@@ -121,7 +121,7 @@ pub fn start_connection(
             .as_slice()
             .try_into()
             .map_err(|_| MobileCoreError::InvalidRequest {
-                message: "Identidad del dispositivo inválida".into(),
+                detail: "Identidad del dispositivo inválida".into(),
             })?;
     request.secret_key.fill(0);
     let config = NetConfig {
@@ -145,7 +145,7 @@ pub fn start_connection(
     };
     config
         .validate()
-        .map_err(|message| MobileCoreError::InvalidRequest { message })?;
+        .map_err(|detail| MobileCoreError::InvalidRequest { detail })?;
     let shared = Arc::new(Shared {
         control: ViewerConnectControl::default(),
         snapshot: Mutex::new(ConnectionSnapshot {
@@ -175,7 +175,7 @@ pub fn start_connection(
             }
         })
         .map_err(|_| MobileCoreError::InvalidRequest {
-            message: "No se pudo iniciar la conexión".into(),
+            detail: "No se pudo iniciar la conexión".into(),
         })?;
     Ok(Arc::new(MobileConnection { shared }))
 }
