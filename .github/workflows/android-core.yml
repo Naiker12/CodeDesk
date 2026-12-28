@@ -61,10 +61,13 @@ jobs:
           cargo test --locked -p codedesk-mobile-core --lib
       - name: Build Android shared library (API 24, arm64-v8a)
         run: cargo ndk -t arm64-v8a --platform 24 -o target/android-core/jniLibs build --locked --release -p codedesk-mobile-core --lib
-      - name: Generate Kotlin bindings from the Android library
+      - name: Generate Kotlin bindings from unstripped host library
         run: |
+          # The Android release .so keeps strip = true for size, which removes UNIFFI_META_* sections.
+          # android.rs only exports a raw JNI symbol, so the host cdylib has identical UniFFI metadata.
+          cargo build --locked -p codedesk-mobile-core --lib
           cargo run --locked -p codedesk-mobile-core --features bindgen --bin codedesk-uniffi-bindgen -- generate \
-            target/android-core/jniLibs/arm64-v8a/libcodedesk_mobile_core.so \
+            target/debug/libcodedesk_mobile_core.so \
             --language kotlin \
             --out-dir target/android-core/kotlin --no-format --metadata-no-deps
       - name: Verify ELF architecture and exported FFI symbols
