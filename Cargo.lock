@@ -647,7 +647,7 @@ dependencies = [
 
 [[package]]
 name = "codedesk-agent"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "blake3",
  "codedesk-application",
@@ -664,14 +664,14 @@ dependencies = [
 
 [[package]]
 name = "codedesk-application"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "codedesk-domain",
 ]
 
 [[package]]
 name = "codedesk-desktop"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "codedesk-application",
  "codedesk-domain",
@@ -687,11 +687,11 @@ dependencies = [
 
 [[package]]
 name = "codedesk-domain"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "codedesk-infra-audio"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "codedesk-application",
  "codedesk-domain",
@@ -703,7 +703,7 @@ dependencies = [
 
 [[package]]
 name = "codedesk-infra-capture"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "codedesk-domain",
  "windows 0.62.2",
@@ -712,7 +712,7 @@ dependencies = [
 
 [[package]]
 name = "codedesk-infra-codec"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "codedesk-domain",
  "openh264",
@@ -721,7 +721,7 @@ dependencies = [
 
 [[package]]
 name = "codedesk-infra-crypto"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "blake3",
  "getrandom 0.4.4",
@@ -736,7 +736,7 @@ dependencies = [
 
 [[package]]
 name = "codedesk-infra-files"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "blake3",
  "codedesk-domain",
@@ -744,7 +744,7 @@ dependencies = [
 
 [[package]]
 name = "codedesk-infra-input"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "codedesk-domain",
  "windows 0.62.2",
@@ -752,7 +752,7 @@ dependencies = [
 
 [[package]]
 name = "codedesk-infra-net"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "codedesk-application",
  "codedesk-domain",
@@ -771,7 +771,7 @@ dependencies = [
 
 [[package]]
 name = "codedesk-infra-storage"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "codedesk-domain",
  "rusqlite",
@@ -779,11 +779,11 @@ dependencies = [
 
 [[package]]
 name = "codedesk-protocol"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "codedesk-rendezvous"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "blake3",
  "codedesk-domain",
@@ -799,7 +799,7 @@ dependencies = [
 
 [[package]]
 name = "codedesk-viewer"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "codedesk-application",
  "codedesk-domain",
