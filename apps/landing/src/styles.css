@@ -946,6 +946,13 @@ code {
   gap: 16px;
 }
 
+.platform-note {
+  margin-top: 24px;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.7;
+}
+
 .platform-card {
   display: flex;
   flex-direction: column;

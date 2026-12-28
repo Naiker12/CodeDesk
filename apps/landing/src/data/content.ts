@@ -8,6 +8,21 @@ const RELEASE_DL_BASE = 'https://github.com/Naiker12/CodeDesk/releases/download/
 export const LICENSE_URL = 'https://github.com/Naiker12/CodeDesk/blob/main/LICENSE';
 export const SECURITY_URL = 'https://github.com/Naiker12/CodeDesk/blob/main/SECURITY.md';
 export const DOCS_URL = 'https://github.com/Naiker12/CodeDesk/blob/main/docs/release-and-testing.md';
+export const ANDROID_BUILDS_URL = `${REPO_URL}/actions/workflows/android-core.yml?query=is%3Asuccess`;
+export const ANDROID_DOWNLOAD_GROUP: DownloadGroup = {
+  id: 'android',
+  label: 'Android arm64 · APK de pruebas',
+  items: [{
+    id: 'android-builds',
+    label: 'Obtener APK para Android',
+    fileName: 'APK en Artifacts de la última compilación correcta',
+    badge: 'Pruebas',
+    icon: 'android',
+    action: 'external',
+    href: ANDROID_BUILDS_URL,
+    keywords: 'android apk telefono movil arm64 aarch64 descarga pruebas github actions',
+  }],
+};
 
 export interface DownloadOption {
   id: string;
@@ -16,7 +31,7 @@ export interface DownloadOption {
   size?: string;
   badge?: string;
   recommended?: boolean;
-  icon: 'windows' | 'linux' | 'macos' | 'hash' | 'scroll' | 'github';
+  icon: 'windows' | 'linux' | 'macos' | 'android' | 'hash' | 'scroll' | 'github';
   action: 'download' | 'scroll' | 'external';
   href: string;
   keywords: string;
@@ -29,6 +44,7 @@ export interface DownloadGroup {
 }
 
 export const DOWNLOAD_GROUPS: readonly DownloadGroup[] = [
+  ANDROID_DOWNLOAD_GROUP,
   {
     id: 'windows',
     label: 'Windows x64 · App completa',
@@ -301,7 +317,7 @@ export const BENCHMARKS: readonly BenchmarkStat[] = [
 ];
 
 export interface PlatformCard {
-  id: 'windows' | 'linux' | 'macos' | 'mobile';
+  id: 'windows' | 'linux' | 'macos' | 'android' | 'ios';
   name: string;
   status: string;
   available: boolean;
@@ -344,13 +360,23 @@ export const PLATFORMS: readonly PlatformCard[] = [
     href: `${RELEASE_DL_BASE}/codedesk-rendezvous-v0.1.0-aarch64-apple-darwin.tar.gz`,
   },
   {
-    id: 'mobile',
-    name: 'Android / iOS',
+    id: 'android',
+    name: 'Android',
+    status: 'Disponible · Pruebas',
+    available: true,
+    description: 'Conecta desde tu teléfono al PC con CodeDesk. Instala la APK y autoriza la solicitud en Windows.',
+    artifacts: ['Android 7.0 o superior · arm64-v8a', 'APK en Artifacts de GitHub Actions', 'Requiere iniciar sesión en GitHub'],
+    actionLabel: 'Obtener APK',
+    href: ANDROID_BUILDS_URL,
+  },
+  {
+    id: 'ios',
+    name: 'iOS',
     status: 'Trabajando',
     available: false,
     disabled: true,
-    description: 'Aún sin app nativa ni diseño móvil definitivo. Seguimos trabajando en el cliente.',
-    artifacts: ['UI responsive verificada', 'App Android en desarrollo'],
+    description: 'El cliente para iPhone sigue en la hoja de ruta.',
+    artifacts: ['App nativa pendiente', 'Sin descarga para iOS todavía'],
     actionLabel: 'Trabajando',
     href: '',
   },
@@ -388,8 +414,8 @@ export const FAQS: readonly FaqItem[] = [
       'Sí. En la configuración P2P y en el modal rápido puedes elegir H.264 software compatible si el equipo no soporta Quick Sync / DXVA.',
   },
   {
-    question: '¿Hay app nativa para Linux, macOS y móvil?',
+    question: '¿Está disponible para Android, iOS, Linux y macOS?',
     answer:
-      'Hoy la app completa es para Windows x64. Linux y macOS disponen del servidor rendezvous propio y la interfaz ya se adapta a móvil (390×844); las apps nativas siguen en la hoja de ruta.',
+      'Android ya está disponible como APK de pruebas para teléfonos arm64 con Android 7.0 o superior. Abre una compilación correcta en GitHub Actions y descarga su APK en Artifacts; necesitas iniciar sesión en GitHub. El PC sigue siendo el host y debes aceptar allí la solicitud. Windows tiene la app de escritorio; Linux y macOS disponen del servidor rendezvous. El cliente iOS sigue pendiente.',
   },
 ];

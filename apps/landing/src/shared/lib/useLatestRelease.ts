@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   DOWNLOAD_GROUPS,
+  ANDROID_DOWNLOAD_GROUP,
   RELEASE_TAG_URL,
   type DownloadGroup,
   type DownloadOption,
@@ -181,7 +182,7 @@ function writeCache(release: ReleaseInfo, fetchedAt: number) {
 }
 
 interface ClassifiedOption {
-  group: 'windows' | 'linux' | 'macos' | 'extras';
+  group: 'windows' | 'linux' | 'macos' | 'android' | 'extras';
   order: number;
   option: DownloadOption;
 }
@@ -190,6 +191,18 @@ function classifyAsset(asset: ReleaseAsset): ClassifiedOption {
   const lower = asset.name.toLowerCase();
   const size = formatBytes(asset.size);
   const id = `asset-${lower.replace(/[^a-z0-9]+/g, '-')}`;
+
+  if (lower.endsWith('.apk')) {
+    return {
+      group: 'android',
+      order: 10,
+      option: {
+        id, label: 'App Android (.apk)', fileName: asset.name, size,
+        badge: 'APK', icon: 'android', action: 'download', href: asset.url,
+        keywords: `android apk telefono movil instalar ${lower}`,
+      },
+    };
+  }
 
   if (lower.includes('sha256') && lower.endsWith('.txt')) {
     return {
@@ -373,10 +386,11 @@ function classifyAsset(asset: ReleaseAsset): ClassifiedOption {
 export function buildDownloadGroups(release: ReleaseInfo): readonly DownloadGroup[] {
   if (!release.assets.length) return DOWNLOAD_GROUPS;
 
-  const buckets: Record<'windows' | 'linux' | 'macos' | 'extras', ClassifiedOption[]> = {
+  const buckets: Record<'windows' | 'linux' | 'macos' | 'android' | 'extras', ClassifiedOption[]> = {
     windows: [],
     linux: [],
     macos: [],
+    android: [],
     extras: [],
   };
 
@@ -391,6 +405,7 @@ export function buildDownloadGroups(release: ReleaseInfo): readonly DownloadGrou
   const windowsItems = sortBucket(buckets.windows);
   const linuxItems = sortBucket(buckets.linux);
   const macosItems = sortBucket(buckets.macos);
+  const androidItems = sortBucket(buckets.android);
   const extrasItems = sortBucket(buckets.extras);
 
   extrasItems.push(
@@ -415,6 +430,9 @@ export function buildDownloadGroups(release: ReleaseInfo): readonly DownloadGrou
   );
 
   const groups: DownloadGroup[] = [];
+  groups.push(androidItems.length > 0
+    ? { id: 'android', label: 'Android · APK', items: androidItems }
+    : ANDROID_DOWNLOAD_GROUP);
   if (windowsItems.length > 0) {
     groups.push({ id: 'windows', label: 'Windows x64 · App completa', items: windowsItems });
   }

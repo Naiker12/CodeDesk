@@ -216,8 +216,8 @@ export default function App() {
             </h1>
 
             <p className="hero-subtitle hero-anim d-1">
-              Control remoto P2P en Rust con video D3D11 zero-copy, cifrado QUIC/SPAKE2 y audio
-              Opus. Código abierto por Naiker Codes.
+              Conecta a tu PC desde Windows o Android con conexiones P2P cifradas.
+              App de escritorio y APK Android de pruebas. Código abierto por Naiker Codes.
             </p>
 
             <div className="hero-ctas hero-anim d-2">
@@ -286,7 +286,7 @@ export default function App() {
                 en cada pantalla.
               </h2>
               <p>
-                Núcleo nativo para Windows x64, interfaz adaptable para móvil (390×844) y servidor
+                App para Windows x64, cliente Android disponible como APK de pruebas y servidor
                 rendezvous propio en Linux y macOS.
               </p>
             </Reveal>
@@ -477,23 +477,25 @@ export default function App() {
           <div className="container">
             <Reveal className="band-light-head">
               <h2>
-                Windows hoy.
+                Windows y Android.
                 <br />
-                Transparencia en el resto.
+                Tu PC, también desde el teléfono.
               </h2>
             </Reveal>
 
             <div className="platforms-grid">
-              {PLATFORMS.map((platform, idx) => {
+              {PLATFORMS.filter(platform => platform.id !== 'ios').map((platform, idx) => {
                 const group = downloadGroups.find(g => g.id === platform.id);
                 const downloadItems =
                   group?.items.filter(item => item.action === 'download') ?? [];
                 const isWin = platform.id === 'windows';
-                const isDisabled = Boolean(platform.disabled) || (!isWin && downloadItems.length === 0);
+                const androidBuild = platform.id === 'android'
+                  ? group?.items.find(item => item.action === 'external') : undefined;
+                const isDisabled = Boolean(platform.disabled) || (!isWin && downloadItems.length === 0 && !androidBuild);
                 const status = isWin ? `Disponible ${release.tagName}` : platform.status;
                 const actionLabel = isWin ? `Descargar ${release.tagName}` : platform.actionLabel;
                 const artifacts =
-                  group && downloadItems.length > 0 && isWin
+                  group && downloadItems.length > 0 && (isWin || platform.id === 'android')
                     ? downloadItems.map(item =>
                         item.size
                           ? `${item.label.replace(/^Instalador |^Versión |^Servidor /, '')} (${item.size})`
@@ -526,6 +528,13 @@ export default function App() {
                         disabled
                       >
                         {platform.actionLabel}
+                      </Button>
+                    ) : androidBuild ? (
+                      <Button asChild size="sm" className="platform-btn">
+                        <a href={androidBuild.href} target="_blank" rel="noopener noreferrer">
+                          <ArrowUpRight size={15} aria-hidden="true" />
+                          Obtener APK
+                        </a>
                       </Button>
                     ) : group && downloadItems.length > 1 ? (
                       <DownloadCombobox
@@ -568,6 +577,10 @@ export default function App() {
                 );
               })}
             </div>
+            <p className="platform-note">
+              Android: abre una compilación correcta y descarga la APK en Artifacts (requiere cuenta de GitHub).
+              iOS sigue en la hoja de ruta.
+            </p>
           </div>
         </section>
 
@@ -617,7 +630,7 @@ export default function App() {
         <section className="cta-slab-wrap">
           <div className="cta-slab" ref={ctaRef}>
             <h2>Obtén CodeDesk</h2>
-            <p>Gratis, abierto bajo AGPL-3.0 y listo para probar entre dos PCs Windows.</p>
+            <p>Gratis y abierto bajo AGPL-3.0. Disponible para Windows y como APK de pruebas para Android.</p>
             <div className="hero-ctas">
               <DownloadCombobox
                 label={`Descargar ${release.tagName}`}

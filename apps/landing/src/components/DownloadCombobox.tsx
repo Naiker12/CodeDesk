@@ -21,12 +21,13 @@ import {
   ComboboxList,
   ComboboxTrigger,
 } from '../shared/ui/combobox';
-import { AppleIcon, GitHubIcon, LinuxIcon, WindowsIcon } from '../shared/ui/icons';
+import { AppleIcon, GitHubIcon, LinuxIcon, MobileIcon, WindowsIcon } from '../shared/ui/icons';
 
 function optionIcon(kind: DownloadOption['icon']) {
   if (kind === 'windows') return <WindowsIcon size={16} />;
   if (kind === 'linux') return <LinuxIcon size={16} />;
   if (kind === 'macos') return <AppleIcon size={16} />;
+  if (kind === 'android') return <MobileIcon size={16} />;
   if (kind === 'hash') return <ShieldCheck size={16} strokeWidth={2.4} />;
   if (kind === 'scroll') return <ArrowDown size={16} strokeWidth={2.6} />;
   return <GitHubIcon size={16} />;
@@ -88,7 +89,7 @@ export function DownloadCombobox({
   triggerIconSize = 18,
   triggerIcon,
   subtitle = 'Ordenadas por plataforma',
-  searchPlaceholder = 'Buscar Windows, Linux, macOS, portable, SHA...',
+  searchPlaceholder = 'Buscar Android, Windows, Linux, macOS, SHA...',
   showFooterLink = true,
 }: DownloadComboboxProps) {
   const [open, setOpen] = useState(false);
